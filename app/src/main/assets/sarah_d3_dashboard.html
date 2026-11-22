@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Sarah-Neural v1 D3 Memory Associations</title>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js" defer></script>
+  <style>
+    :root {
+      --bg: #120F0E;
+      --surface: #1C1715;
+      --surface2: #261F1C;
+      --border: #423630;
+      --text: #FAF5F0;
+      --muted: #CFC3B8;
+      --coral: #FF7A59;
+      --amber: #FFBE73;
+      --teal: #6DD3B5;
+      --emerald: #5AD29D;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow-x: hidden;
+    }
+    .grid {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 8px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 10px;
+      position: relative;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--amber);
+      letter-spacing: 0.3px;
+    }
+    .badge {
+      font-size: 10px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(109, 211, 181, 0.14);
+      border: 1px solid rgba(109, 211, 181, 0.45);
+      color: var(--teal);
+    }
+    svg {
+      width: 100%;
+      display: block;
+      border-radius: 12px;
+      background: radial-gradient(circle at 80% 10%, rgba(255,122,89,0.09), transparent 55%),
+                  radial-gradient(circle at 15% 88%, rgba(255,190,115,0.06), transparent 50%),
+                  var(--surface2);
+    }
+    #network-svg {
+      height: 290px;
+      touch-action: none;
+    }
+    .charts-row {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+    @media (min-width: 560px) {
+      .charts-row {
+        grid-template-columns: 1.25fr 1fr;
+      }
+    }
+    #histogram-svg, #donut-svg {
+      height: 195px;
+    }
+    .axis text {
+      fill: var(--muted);
+      font-size: 10px;
+    }
+    .axis path, .axis line {
+      stroke: var(--border);
+    }
+    .node-label {
+      fill: var(--text);
+      font-size: 9px;
+      pointer-events: none;
+      text-anchor: middle;
+      paint-order: stroke;
+      stroke: #120F0E;
+      stroke-width: 2.5px;
+    }
+    .tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: rgba(18, 15, 14, 0.94);
+      border: 1px solid var(--coral);
+      color: var(--text);
+      padding: 6px 9px;
+      border-radius: 10px;
+      font-size: 11px;
+      line-height: 1.35;
+      max-width: 240px;
+      opacity: 0;
+      transition: opacity 0.16s ease;
+      z-index: 20;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 6px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <div class="card">
+      <div class="card-header">
+        <span>Force-Directed Association Network</span>
+        <span class="badge" id="engine-badge">D3 v7 Force</span>
+      </div>
+      <div class="tooltip" id="network-tooltip"></div>
+      <svg id="network-svg"></svg>
+      <div class="legend" id="layer-legend"></div>
+    </div>
+
+    <div class="charts-row">
+      <div class="card">
+        <div class="card-header">
+          <span>Association Strength Distribution</span>
+          <span class="badge" id="hist-badge">5 Bins</span>
+        </div>
+        <svg id="histogram-svg"></svg>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <span>Memory Layer Share</span>
+          <span class="badge" id="donut-badge">Layers</span>
+        </div>
+        <svg id="donut-svg"></svg>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let pendingPayload = null;
+    let activeSimulation = null;
+    let activeZoom = null;
+    let networkSvgSelection = null;
+
+    function notifyAndroidNode(node) {
+      try {
+        if (window.SarahD3Bridge && typeof window.SarahD3Bridge.onNodeSelected === "function") {
+          window.SarahD3Bridge.onNodeSelected(JSON.stringify({
+            id: node.id,
+            label: node.label,
+            layerLabel: node.layerLabel || node.layer,
+            strength: node.strength,
+            energy: node.energy,
+            detail: node.detail
+          }));
+        }
+      } catch (e) { /* Ignore bridge unavailability */ }
+    }
+
+    window.resetD3Zoom = function() {
+      if (window.d3 && networkSvgSelection && activeZoom) {
+        networkSvgSelection.transition().duration(320).call(activeZoom.transform, d3.zoomIdentity);
+      }
+    };
+
+    window.renderSarahD3Dashboard = function(rawPayload) {
+      const data = typeof rawPayload === "string" ? JSON.parse(rawPayload) : rawPayload;
+      pendingPayload = data;
+      if (document.readyState === "loading") return;
+      if (window.d3) {
+        renderWithD3(data);
+      } else {
+        renderOfflineFallback(data);
+      }
+    };
+
+    function renderLegend(layers) {
+      const container = document.getElementById("layer-legend");
+      if (!container) return;
+      container.innerHTML = (layers || []).map(l =>
+        `<span class="legend-item"><span class="dot" style="background:${l.color}"></span>${l.label} (${l.count})</span>`
+      ).join("");
+    }
+
+    function renderWithD3(data) {
+      renderLegend(data.layers);
+      document.getElementById("engine-badge").textContent =
+        `D3 v7 • ${(data.nodes || []).length}N / ${(data.links || []).length}E`;
+      document.getElementById("hist-badge").textContent =
+        `Mean ${(Number(data.meanStrength || 0) * 100).toFixed(0)}%`;
+      document.getElementById("donut-badge").textContent =
+        `${data.totalAssociations || 0} Total`;
+
+      renderD3ForceGraph(data);
+      renderD3Histogram(data);
+      renderD3Donut(data);
+    }
+
+    function renderD3ForceGraph(data) {
+      const svgEl = document.getElementById("network-svg");
+      const width = Math.max(svgEl.clientWidth || 340, 300);
+      const height = 290;
+
+      if (activeSimulation) activeSimulation.stop();
+      const svg = d3.select(svgEl);
+      svg.selectAll("*").remove();
+      svg.attr("viewBox", `0 0 ${width} ${height}`);
+      networkSvgSelection = svg;
+
+      const rootG = svg.append("g");
+      activeZoom = d3.zoom()
+        .scaleExtent([0.45, 3.2])
+        .on("zoom", (event) => rootG.attr("transform", event.transform));
+      svg.call(activeZoom);
+
+      const nodes = (data.nodes || []).map(d => Object.assign({}, d));
+      const links = (data.links || []).map(d => Object.assign({}, d));
+
+      if (!nodes.length) {
+        svg.append("text")
+          .attr("x", width / 2)
+          .attr("y", height / 2)
+          .attr("text-anchor", "middle")
+          .attr("fill", "#CFC3B8")
+          .attr("font-size", "12px")
+          .text("No associations match the current filter.");
+        return;
+      }
+
+      const radiusScale = d3.scaleSqrt().domain([0, 1]).range([5, 13]);
+      const linkWidthScale = d3.scaleLinear().domain([0, 1]).range([1.0, 3.6]);
+
+      const simulation = d3.forceSimulation(nodes)
+        .force("link", d3.forceLink(links).id(d => d.id).distance(d => d.source.isHub ? 58 : 44).strength(0.65))
+        .force("charge", d3.forceManyBody().strength(d => d.isHub ? -170 : -65))
+        .force("center", d3.forceCenter(width / 2, height / 2))
+        .force("collide", d3.forceCollide().radius(d => (d.isHub ? 19 : radiusScale(d.strength) + 5)));
+      activeSimulation = simulation;
+
+      const linkSel = rootG.append("g")
+        .attr("stroke-linecap", "round")
+        .selectAll("line")
+        .data(links)
+        .join("line")
+        .attr("stroke", d => d.color || "#FFBE73")
+        .attr("stroke-opacity", d => 0.25 + (d.strength || 0.3) * 0.55)
+        .attr("stroke-width", d => linkWidthScale(d.strength || 0.3));
+
+      const tooltip = d3.select("#network-tooltip");
+
+      const nodeGroup = rootG.append("g")
+        .selectAll("g")
+        .data(nodes)
+        .join("g")
+        .style("cursor", "pointer")
+        .call(
+          d3.drag()
+            .on("start", (event, d) => {
+              if (!event.active) simulation.alphaTarget(0.3).restart();
+              d.fx = d.x;
+              d.fy = d.y;
+            })
+            .on("drag", (event, d) => {
+              d.fx = event.x;
+              d.fy = event.y;
+            })
+            .on("end", (event, d) => {
+              if (!event.active) simulation.alphaTarget(0);
+              d.fx = null;
+              d.fy = null;
+            })
+        )
+        .on("click", (event, d) => {
+          tooltip.style("opacity", 1)
+            .style("left", Math.min(event.offsetX + 12, width - 210) + "px")
+            .style("top", Math.max(event.offsetY - 12, 24) + "px")
+            .html(`<strong>${d.label}</strong><br/>${d.layerLabel} • ${(d.strength * 100).toFixed(0)}%<br/><span style="color:#CFC3B8">${d.detail || ""}</span>`);
+          notifyAndroidNode(d);
+        });
+
+      nodeGroup.append("circle")
+        .attr("r", d => d.isHub ? 14 : radiusScale(d.strength || 0.3))
+        .attr("fill", d => d.color || "#FF7A59")
+        .attr("fill-opacity", d => d.isHub ? 0.92 : 0.78)
+        .attr("stroke", d => d.isHub ? "#FAF5F0" : "#120F0E")
+        .attr("stroke-width", d => d.isHub ? 2 : 1.4);
+
+      nodeGroup.append("text")
+        .attr("class", "node-label")
+        .attr("dy", d => (d.isHub ? 23 : radiusScale(d.strength || 0.3) + 10))
+        .text(d => d.label);
+
+      simulation.on("tick", () => {
+        linkSel
+          .attr("x1", d => d.source.x)
+          .attr("y1", d => d.source.y)
+          .attr("x2", d => d.target.x)
+          .attr("y2", d => d.target.y);
+        nodeGroup.attr("transform", d => `translate(${d.x},${d.y})`);
+      });
+    }
+
+    function renderD3Histogram(data) {
+      const svgEl = document.getElementById("histogram-svg");
+      const width = Math.max(svgEl.clientWidth || 280, 240);
+      const height = 195;
+      const margin = { top: 14, right: 12, bottom: 28, left: 30 };
+
+      const svg = d3.select(svgEl);
+      svg.selectAll("*").remove();
+      svg.attr("viewBox", `0 0 ${width} ${height}`);
+
+      const bins = data.histogram || [];
+      const x = d3.scaleBand()
+        .domain(bins.map(b => b.label))
+        .range([margin.left, width - margin.right])
+        .padding(0.24);
+
+      const maxVal = Math.max(1, d3.max(bins, b => b.count) || 1);
+      const y = d3.scaleLinear()
+        .domain([0, maxVal])
+        .nice()
+        .range([height - margin.bottom, margin.top]);
+
+      const barColors = ["#918379", "#FF9E7D", "#FFBE73", "#FF7A59", "#5AD29D"];
+
+      svg.append("g")
+        .attr("class", "axis")
+        .attr("transform", `translate(0,${height - margin.bottom})`)
+        .call(d3.axisBottom(x).tickSizeOuter(0));
+
+      svg.append("g")
+        .attr("class", "axis")
+        .attr("transform", `translate(${margin.left},0)`)
+        .call(d3.axisLeft(y).ticks(4).tickFormat(d3.format("d")));
+
+      const bars = svg.selectAll("rect.bar")
+        .data(bins)
+        .join("rect")
+        .attr("class", "bar")
+        .attr("x", d => x(d.label))
+        .attr("width", x.bandwidth())
+        .attr("rx", 5)
+        .attr("y", height - margin.bottom)
+        .attr("height", 0)
+        .attr("fill", (_, i) => barColors[i % barColors.length]);
+
+      bars.transition()
+        .duration(480)
+        .attr("y", d => y(d.count))
+        .attr("height", d => Math.max(0, (height - margin.bottom) - y(d.count)));
+
+      svg.selectAll("text.bar-val")
+        .data(bins)
+        .join("text")
+        .attr("class", "bar-val")
+        .attr("x", d => x(d.label) + x.bandwidth() / 2)
+        .attr("y", d => y(d.count) - 4)
+        .attr("text-anchor", "middle")
+        .attr("fill", "#FAF5F0")
+        .attr("font-size", "10px")
+        .text(d => d.count > 0 ? d.count : "");
+    }
+
+    function renderD3Donut(data) {
+      const svgEl = document.getElementById("donut-svg");
+      const width = Math.max(svgEl.clientWidth || 240, 220);
+      const height = 195;
+      const radius = Math.min(width, height) / 2 - 16;
+
+      const svg = d3.select(svgEl);
+      svg.selectAll("*").remove();
+      svg.attr("viewBox", `0 0 ${width} ${height}`);
+
+      const g = svg.append("g")
+        .attr("transform", `translate(${width / 2},${height / 2})`);
+
+      const activeLayers = (data.layers || []).filter(l => l.count > 0);
+      if (!activeLayers.length) {
+        g.append("text")
+          .attr("text-anchor", "middle")
+          .attr("fill", "#CFC3B8")
+          .attr("font-size", "11px")
+          .text("No layer associations");
+        return;
+      }
+
+      const pie = d3.pie().value(d => d.count).sort(null);
+      const arc = d3.arc().innerRadius(radius * 0.54).outerRadius(radius);
+
+      g.selectAll("path")
+        .data(pie(activeLayers))
+        .join("path")
+        .attr("fill", d => d.data.color)
+        .attr("stroke", "#120F0E")
+        .attr("stroke-width", 2)
+        .attr("d", arc)
+        .on("click", (_, d) => {
+          notifyAndroidNode({
+            id: "hub_" + d.data.id,
+            label: d.data.label,
+            layerLabel: d.data.label,
+            strength: d.data.avgStrength,
+            energy: d.data.energyScore,
+            detail: `${d.data.count} associations (${d.data.sharePercent.toFixed(1)}% share, max ${(d.data.maxStrength * 100).toFixed(0)}%)`
+          });
+        });
+
+      g.append("text")
+        .attr("text-anchor", "middle")
+        .attr("dy", "-2px")
+        .attr("fill", "#FAF5F0")
+        .attr("font-size", "15px")
+        .attr("font-weight", "700")
+        .text(data.totalAssociations || 0);
+
+      g.append("text")
+        .attr("text-anchor", "middle")
+        .attr("dy", "14px")
+        .attr("fill", "#CFC3B8")
+        .attr("font-size", "9px")
+        .text("ASSOCIATIONS");
+    }
+
+    function renderOfflineFallback(data) {
+      // Minimal offline-safe SVG rendering if CDN script cannot be fetched
+      renderLegend(data.layers);
+      document.getElementById("engine-badge").textContent = "Offline SVG Mode";
+      const netSvg = document.getElementById("network-svg");
+      const width = Math.max(netSvg.clientWidth || 340, 300);
+      const height = 290;
+      netSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      const nodes = data.nodes || [];
+      const cx = width / 2, cy = height / 2, r = Math.min(width, height) * 0.34;
+      const pos = {};
+      nodes.forEach((n, i) => {
+        const ang = (i / Math.max(nodes.length, 1)) * Math.PI * 2;
+        pos[n.id] = { x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r };
+      });
+      const linkMarkup = (data.links || []).map(l => {
+        const a = pos[l.source], b = pos[l.target];
+        return a && b ? `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${l.color}" stroke-opacity="0.55" stroke-width="${1 + (l.strength || 0.3) * 2}"/>` : "";
+      }).join("");
+      const nodeMarkup = nodes.map(n => {
+        const p = pos[n.id];
+        return `<circle cx="${p.x}" cy="${p.y}" r="${n.isHub ? 12 : 6 + (n.strength || 0.3) * 5}" fill="${n.color}" stroke="#120F0E" stroke-width="1.5"/>` +
+               `<text x="${p.x}" y="${p.y + 18}" class="node-label">${n.label}</text>`;
+      }).join("");
+      netSvg.innerHTML = linkMarkup + nodeMarkup;
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      if (pendingPayload) window.renderSarahD3Dashboard(pendingPayload);
+    });
+  </script>
+</body>
+</html>

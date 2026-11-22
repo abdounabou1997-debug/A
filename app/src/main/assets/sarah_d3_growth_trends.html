@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Sarah-Neural D3.js Memory Growth & Word Acquisition Trends</title>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js" defer></script>
+  <style>
+    :root {
+      --bg: #120F0E;
+      --surface: #1C1715;
+      --surface2: #261F1C;
+      --border: #423630;
+      --text: #FAF5F0;
+      --muted: #CFC3B8;
+      --coral: #FF7A59;
+      --amber: #FFBE73;
+      --teal: #6DD3B5;
+      --emerald: #5AD29D;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow-x: hidden;
+    }
+    .wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 8px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px;
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--amber);
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 10px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    svg {
+      width: 100%;
+      display: block;
+      border-radius: 10px;
+      background: var(--surface2);
+    }
+    .axis text {
+      fill: var(--muted);
+      font-size: 10px;
+    }
+    .axis path, .axis line {
+      stroke: var(--border);
+    }
+    .grid-line {
+      stroke: rgba(207, 195, 184, 0.12);
+      stroke-dasharray: 2,3;
+    }
+    .tooltip {
+      font-size: 11px;
+      color: var(--teal);
+      margin-top: 6px;
+      min-height: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="card-head">
+        <span>Long-Term Memory &amp; Word Acquisition Curve (D3.js)</span>
+        <span id="growth-badge" style="color:#6DD3B5;font-size:10px;">D3 v7</span>
+      </div>
+      <div class="legend">
+        <span class="legend-item"><span class="dot" style="background:#FF7A59;"></span>Unique Words</span>
+        <span class="legend-item"><span class="dot" style="background:#6DD3B5;"></span>Room Memories</span>
+        <span class="legend-item"><span class="dot" style="background:#FFBE73;"></span>KG Triples</span>
+      </div>
+      <svg id="growth-svg" height="215"></svg>
+      <div id="growth-tooltip" class="tooltip">Tap any point on the curve to inspect acquisition metrics.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span>Word Acquisition Velocity (+New Words / Epoch)</span>
+        <span id="vel-badge" style="color:#5AD29D;font-size:10px;">LIVE</span>
+      </div>
+      <svg id="velocity-svg" height="140"></svg>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span>Vocabulary Sources Across KnowledgeGraph</span>
+        <span style="color:#FFBE73;font-size:10px;">DOMAINS</span>
+      </div>
+      <svg id="domain-svg" height="145"></svg>
+    </div>
+  </div>
+
+  <script>
+    let latestPayload = null;
+
+    function notifyPoint(pt) {
+      const tip = document.getElementById("growth-tooltip");
+      if (tip) {
+        tip.textContent = pt.stepLabel + ": " + pt.cumulativeUniqueWords + " words (+" + pt.newWordsDelta + "), " +
+          pt.cumulativeMemories + " memories, " + pt.cumulativeTriples + " KG triples";
+      }
+      if (window.SarahGrowthBridge && typeof window.SarahGrowthBridge.onPointSelected === "function") {
+        window.SarahGrowthBridge.onPointSelected(JSON.stringify(pt));
+      }
+    }
+
+    function renderFallbackSvg(data) {
+      const svg = document.getElementById("growth-svg");
+      const w = svg.clientWidth || 320;
+      const h = 215;
+      svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+      const pts = data.timeline || [];
+      if (!pts.length) return;
+      const maxVal = Math.max(1, ...pts.map(p => Math.max(p.cumulativeUniqueWords, p.cumulativeMemories, p.cumulativeTriples)));
+      const padL = 32, padR = 14, padT = 16, padB = 26;
+      const stepX = pts.length > 1 ? (w - padL - padR) / (pts.length - 1) : 0;
+      const toY = v => padT + (h - padT - padB) * (1 - v / maxVal);
+      const pathD = pts.map((p, i) => (i === 0 ? "M" : "L") + (padL + i * stepX).toFixed(1) + "," + toY(p.cumulativeUniqueWords).toFixed(1)).join(" ");
+      svg.innerHTML = '<path d="' + pathD + '" fill="none" stroke="#FF7A59" stroke-width="2.5" />' +
+        pts.map((p, i) => '<circle cx="' + (padL + i * stepX).toFixed(1) + '" cy="' + toY(p.cumulativeUniqueWords).toFixed(1) + '" r="4" fill="#FF7A59" />').join("");
+    }
+
+    function renderWithD3(data) {
+      const timeline = data.timeline || [];
+      const domains = data.domains || [];
+      const focus = data.focusSeries || "ALL";
+
+      // 1. Cumulative Growth Dual-Area / Multi-Line Chart
+      const growthEl = document.getElementById("growth-svg");
+      const gw = growthEl.clientWidth || 320;
+      const gh = 215;
+      const margin = { top: 16, right: 16, bottom: 28, left: 38 };
+      const innerW = Math.max(80, gw - margin.left - margin.right);
+      const innerH = gh - margin.top - margin.bottom;
+
+      const svg = d3.select("#growth-svg");
+      svg.selectAll("*").remove();
+      svg.attr("viewBox", `0 0 ${gw} ${gh}`);
+
+      const defs = svg.append("defs");
+      const grad = defs.append("linearGradient")
+        .attr("id", "coralAreaGrad")
+        .attr("x1", "0%").attr("y1", "0%")
+        .attr("x2", "0%").attr("y2", "100%");
+      grad.append("stop").attr("offset", "0%").attr("stop-color", "#FF7A59").attr("stop-opacity", 0.42);
+      grad.append("stop").attr("offset", "100%").attr("stop-color", "#FF7A59").attr("stop-opacity", 0.02);
+
+      const g = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+
+      const x = d3.scalePoint()
+        .domain(timeline.map(d => d.stepLabel))
+        .range([0, innerW])
+        .padding(0.15);
+
+      const maxY = Math.max(
+        4,
+        d3.max(timeline, d => Math.max(
+          focus === "MEMORIES" ? d.cumulativeMemories : 0,
+          focus === "TRIPLES" ? d.cumulativeTriples : 0,
+          focus === "WORDS" || focus === "ALL" ? d.cumulativeUniqueWords : 0,
+          focus === "ALL" ? Math.max(d.cumulativeMemories, d.cumulativeTriples) : 0
+        )) || 4
+      );
+      const y = d3.scaleLinear().domain([0, maxY * 1.15]).nice().range([innerH, 0]);
+
+      g.append("g")
+        .attr("class", "grid")
+        .selectAll("line")
+        .data(y.ticks(4))
+        .join("line")
+        .attr("class", "grid-line")
+        .attr("x1", 0).attr("x2", innerW)
+        .attr("y1", d => y(d)).attr("y2", d => y(d));
+
+      g.append("g")
+        .attr("class", "axis")
+        .attr("transform", `translate(0,${innerH})`)
+        .call(d3.axisBottom(x).tickSizeOuter(0));
+
+      g.append("g")
+        .attr("class", "axis")
+        .call(d3.axisLeft(y).ticks(4).tickSizeOuter(0));
+
+      if (focus === "ALL" || focus === "WORDS") {
+        const area = d3.area()
+          .x(d => x(d.stepLabel))
+          .y0(innerH)
+          .y1(d => y(d.cumulativeUniqueWords))
+          .curve(d3.curveMonotoneX);
+        g.append("path").datum(timeline).attr("fill", "url(#coralAreaGrad)").attr("d", area);
+
+        const wordLine = d3.line()
+          .x(d => x(d.stepLabel))
+          .y(d => y(d.cumulativeUniqueWords))
+          .curve(d3.curveMonotoneX);
+        g.append("path")
+          .datum(timeline)
+          .attr("fill", "none")
+          .attr("stroke", "#FF7A59")
+          .attr("stroke-width", 2.5)
+          .attr("d", wordLine);
+      }
+
+      if (focus === "ALL" || focus === "MEMORIES") {
+        const memLine = d3.line()
+          .x(d => x(d.stepLabel))
+          .y(d => y(d.cumulativeMemories))
+          .curve(d3.curveMonotoneX);
+        g.append("path")
+          .datum(timeline)
+          .attr("fill", "none")
+          .attr("stroke", "#6DD3B5")
+          .attr("stroke-width", 2.2)
+          .attr("d", memLine);
+      }
+
+      if (focus === "ALL" || focus === "TRIPLES") {
+        const tripleLine = d3.line()
+          .x(d => x(d.stepLabel))
+          .y(d => y(d.cumulativeTriples))
+          .curve(d3.curveMonotoneX);
+        g.append("path")
+          .datum(timeline)
+          .attr("fill", "none")
+          .attr("stroke", "#FFBE73")
+          .attr("stroke-width", 2.0)
+          .attr("stroke-dasharray", "5,3")
+          .attr("d", tripleLine);
+      }
+
+      g.selectAll("circle.pt")
+        .data(timeline)
+        .join("circle")
+        .attr("class", "pt")
+        .attr("cx", d => x(d.stepLabel))
+        .attr("cy", d => {
+          if (focus === "MEMORIES") return y(d.cumulativeMemories);
+          if (focus === "TRIPLES") return y(d.cumulativeTriples);
+          return y(d.cumulativeUniqueWords);
+        })
+        .attr("r", 5)
+        .attr("fill", focus === "MEMORIES" ? "#6DD3B5" : (focus === "TRIPLES" ? "#FFBE73" : "#FF7A59"))
+        .attr("stroke", "#120F0E")
+        .attr("stroke-width", 1.5)
+        .style("cursor", "pointer")
+        .on("click", (_, d) => notifyPoint(d));
+
+      // 2. Word Acquisition Velocity Bar Chart
+      const velEl = document.getElementById("velocity-svg");
+      const vw = velEl.clientWidth || 320;
+      const vh = 140;
+      const vm = { top: 12, right: 14, bottom: 24, left: 34 };
+      const viw = Math.max(80, vw - vm.left - vm.right);
+      const vih = vh - vm.top - vm.bottom;
+
+      const vSvg = d3.select("#velocity-svg");
+      vSvg.selectAll("*").remove();
+      vSvg.attr("viewBox", `0 0 ${vw} ${vh}`);
+      const vg = vSvg.append("g").attr("transform", `translate(${vm.left},${vm.top})`);
+
+      const vx = d3.scaleBand().domain(timeline.map(d => d.stepLabel)).range([0, viw]).padding(0.28);
+      const vyMax = Math.max(2, d3.max(timeline, d => d.newWordsDelta) || 2);
+      const vy = d3.scaleLinear().domain([0, vyMax * 1.15]).nice().range([vih, 0]);
+
+      vg.append("g").attr("class", "axis").attr("transform", `translate(0,${vih})`).call(d3.axisBottom(vx).tickSizeOuter(0));
+      vg.append("g").attr("class", "axis").call(d3.axisLeft(vy).ticks(3).tickSizeOuter(0));
+
+      vg.selectAll("rect.bar")
+        .data(timeline)
+        .join("rect")
+        .attr("class", "bar")
+        .attr("x", d => vx(d.stepLabel))
+        .attr("y", d => vy(d.newWordsDelta))
+        .attr("width", vx.bandwidth())
+        .attr("height", d => Math.max(2, vih - vy(d.newWordsDelta)))
+        .attr("rx", 4)
+        .attr("fill", "#5AD29D")
+        .on("click", (_, d) => notifyPoint(d));
+
+      // 3. Domain Vocabulary Breakdown Horizontal Bar Chart
+      const domEl = document.getElementById("domain-svg");
+      const dw = domEl.clientWidth || 320;
+      const dh = 145;
+      const dm = { top: 10, right: 34, bottom: 14, left: 96 };
+      const diw = Math.max(80, dw - dm.left - dm.right);
+      const dih = dh - dm.top - dm.bottom;
+
+      const dSvg = d3.select("#domain-svg");
+      dSvg.selectAll("*").remove();
+      dSvg.attr("viewBox", `0 0 ${dw} ${dh}`);
+      const dg = dSvg.append("g").attr("transform", `translate(${dm.left},${dm.top})`);
+
+      const dy = d3.scaleBand().domain(domains.map(d => d.domain)).range([0, dih]).padding(0.26);
+      const dxMax = Math.max(1, d3.max(domains, d => d.wordCount) || 1);
+      const dx = d3.scaleLinear().domain([0, dxMax]).range([0, diw]);
+
+      dg.append("g").attr("class", "axis").call(d3.axisLeft(dy).tickSizeOuter(0));
+
+      const palette = ["#FF7A59", "#6DD3B5", "#FFBE73", "#5AD29D", "#A855F7", "#FF9E7D"];
+      dg.selectAll("rect.dom")
+        .data(domains)
+        .join("rect")
+        .attr("x", 0)
+        .attr("y", d => dy(d.domain))
+        .attr("width", d => Math.max(4, dx(d.wordCount)))
+        .attr("height", dy.bandwidth())
+        .attr("rx", 4)
+        .attr("fill", (_, i) => palette[i % palette.length]);
+
+      dg.selectAll("text.domVal")
+        .data(domains)
+        .join("text")
+        .attr("x", d => dx(d.wordCount) + 6)
+        .attr("y", d => (dy(d.domain) || 0) + dy.bandwidth() / 2 + 3.5)
+        .attr("fill", "#FAF5F0")
+        .attr("font-size", "10px")
+        .text(d => d.wordCount + "w");
+    }
+
+    window.renderSarahGrowthTrends = function(rawJson) {
+      try {
+        latestPayload = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+      } catch (e) {
+        return;
+      }
+      if (window.d3) {
+        renderWithD3(latestPayload);
+      } else {
+        renderFallbackSvg(latestPayload);
+      }
+    };
+
+    window.addEventListener("load", function() {
+      if (latestPayload) {
+        window.renderSarahGrowthTrends(latestPayload);
+      }
+    });
+  </script>
+</body>
+</html>

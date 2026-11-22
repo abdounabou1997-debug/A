@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sarah-Neural Q-Bloch Sphere</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0A0C10;
+    color: #E6EDF3;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
+    overflow: hidden;
+  }
+  #stage {
+    width: 100vw;
+    height: 100vh;
+    position: relative;
+  }
+  svg { width: 100%; height: 100%; display: block; }
+  #tooltip {
+    position: absolute;
+    bottom: 8px;
+    left: 10px;
+    right: 10px;
+    background: rgba(18, 22, 30, 0.92);
+    border: 1px solid rgba(74, 222, 222, 0.45);
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 11px;
+    color: #E6EDF3;
+    pointer-events: none;
+  }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+</head>
+<body>
+<div id="stage">
+  <svg id="bloch"></svg>
+  <div id="tooltip">Tap any qubit vector to inspect |ψ⟩ = α|0⟩ + β|1⟩</div>
+</div>
+<script>
+  let currentQubits = [];
+  let yaw = 0.55;
+
+  function renderBloch(qubits) {
+    currentQubits = Array.isArray(qubits) ? qubits : [];
+    const svgEl = document.getElementById("bloch");
+    const w = svgEl.clientWidth || 320;
+    const h = svgEl.clientHeight || 220;
+    const cx = w / 2;
+    const cy = h / 2 - 8;
+    const r = Math.min(w, h) * 0.35;
+
+    if (typeof d3 === "undefined") {
+      renderFallbackSvg(svgEl, cx, cy, r, currentQubits);
+      return;
+    }
+
+    const svg = d3.select("#bloch");
+    svg.selectAll("*").remove();
+
+    const g = svg.append("g").attr("transform", `translate(${cx},${cy})`);
+
+    // Outer Bloch sphere boundary
+    g.append("circle")
+      .attr("r", r)
+      .attr("fill", "rgba(24, 29, 39, 0.55)")
+      .attr("stroke", "rgba(74, 222, 222, 0.42)")
+      .attr("stroke-width", 1.4);
+
+    // Equator ellipse
+    g.append("ellipse")
+      .attr("rx", r)
+      .attr("ry", r * 0.32)
+      .attr("fill", "none")
+      .attr("stroke", "rgba(255, 176, 103, 0.30)")
+      .attr("stroke-dasharray", "4,4");
+
+    // Meridian ellipse
+    g.append("ellipse")
+      .attr("rx", r * 0.38)
+      .attr("ry", r)
+      .attr("fill", "none")
+      .attr("stroke", "rgba(148, 163, 184, 0.22)")
+      .attr("stroke-dasharray", "3,4");
+
+    // Z-axis (|0> to |1>)
+    g.append("line")
+      .attr("x1", 0).attr("y1", -r - 10)
+      .attr("x2", 0).attr("y2", r + 10)
+      .attr("stroke", "rgba(148, 163, 184, 0.35)")
+      .attr("stroke-width", 1);
+
+    g.append("text")
+      .attr("x", 0).attr("y", -r - 14)
+      .attr("text-anchor", "middle")
+      .attr("fill", "#4ADEDE")
+      .attr("font-size", "11px")
+      .text("|0⟩ (α²)");
+
+    g.append("text")
+      .attr("x", 0).attr("y", r + 20)
+      .attr("text-anchor", "middle")
+      .attr("fill", "#FF6B5B")
+      .attr("font-size", "11px")
+      .text("|1⟩ (β²)");
+
+    const colorScale = d3.scaleLinear()
+      .domain([0, 0.5, 1])
+      .range(["#FF6B5B", "#FFB067", "#4ADEDE"]);
+
+    const projected = currentQubits.map((q) => {
+      const theta = Number(q.theta || 0);
+      const phi = Number(q.phi || 0) + yaw;
+      const x3 = Math.sin(theta) * Math.cos(phi);
+      const y3 = Math.sin(theta) * Math.sin(phi);
+      const z3 = Math.cos(theta);
+      const px = x3 * r;
+      const py = -z3 * r + y3 * r * 0.28;
+      return { ...q, px, py, depth: y3 };
+    }).sort((a, b) => a.depth - b.depth);
+
+    projected.forEach((p) => {
+      const col = colorScale(Number(p.p0 || 0.5));
+      g.append("line")
+        .attr("x1", 0).attr("y1", 0)
+        .attr("x2", p.px).attr("y2", p.py)
+        .attr("stroke", col)
+        .attr("stroke-width", 1.8)
+        .attr("stroke-opacity", 0.78);
+
+      g.append("circle")
+        .attr("cx", p.px)
+        .attr("cy", p.py)
+        .attr("r", 5.5)
+        .attr("fill", col)
+        .attr("stroke", "#0A0C10")
+        .attr("stroke-width", 1.2)
+        .style("cursor", "pointer")
+        .on("click", () => {
+          const tip = document.getElementById("tooltip");
+          tip.textContent = `${p.label} (${p.domain}) • α=${Number(p.alpha).toFixed(2)}, β=${Number(p.beta).toFixed(2)} • P(|0⟩)=${Math.round(Number(p.p0) * 100)}%`;
+        });
+    });
+  }
+
+  function renderFallbackSvg(svgEl, cx, cy, r, qubits) {
+    let lines = `<g transform="translate(${cx},${cy})">`;
+    lines += `<circle r="${r}" fill="rgba(24,29,39,0.55)" stroke="rgba(74,222,222,0.45)" stroke-width="1.4"/>`;
+    lines += `<ellipse rx="${r}" ry="${r * 0.32}" fill="none" stroke="rgba(255,176,103,0.3)" stroke-dasharray="4,4"/>`;
+    qubits.forEach((q) => {
+      const theta = Number(q.theta || 0);
+      const phi = Number(q.phi || 0) + yaw;
+      const px = Math.sin(theta) * Math.cos(phi) * r;
+      const py = -Math.cos(theta) * r + Math.sin(theta) * Math.sin(phi) * r * 0.28;
+      lines += `<line x1="0" y1="0" x2="${px}" y2="${py}" stroke="#4ADEDE" stroke-width="1.6"/>`;
+      lines += `<circle cx="${px}" cy="${py}" r="4.5" fill="#FF6B5B"/>`;
+    });
+    lines += `</g>`;
+    svgEl.innerHTML = lines;
+  }
+
+  window.updateBlochQubits = function(jsonStr) {
+    try {
+      const parsed = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
+      renderBloch(parsed);
+    } catch (e) {
+      renderBloch([]);
+    }
+  };
+
+  window.addEventListener("resize", () => renderBloch(currentQubits));
+  renderBloch([]);
+</script>
+</body>
+</html>

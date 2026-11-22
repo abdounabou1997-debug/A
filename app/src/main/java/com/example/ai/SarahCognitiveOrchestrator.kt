@@ -1,0 +1,1925 @@
+package com.example.ai
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.example.core.security.SarahCryptoManager
+import com.example.core.security.SarahPreferences
+import com.example.core.security.SarahSettingsState
+import com.example.data.cloud.SarahCloudRepository
+import com.example.data.local.AuditLogEntity
+import com.example.data.local.IncidentAlertEntity
+import com.example.data.local.LearningNoticeEntity
+import com.example.data.local.MemoryChunkEntity
+import com.example.data.local.NeuralStateRepository
+import com.example.data.local.SarahDatabase
+import com.example.data.local.SkillEvolutionEntity
+import com.example.data.local.SkillNodeEntity
+import com.example.data.sync.ConflictResolutionStrategy
+import com.example.data.sync.DataSyncManager
+import com.example.data.sync.SyncSummary
+import com.example.integrations.GitHubContentDto
+import com.example.integrations.GitHubIntegrationTool
+import com.example.integrations.GitHubIssuesReport
+import com.example.integrations.GitHubMonitorService
+import com.example.integrations.GitHubProjectActivityService
+import com.example.integrations.GitHubPullRequestActivitySummary
+import com.example.integrations.GitHubRepoDto
+import com.example.integrations.GitHubService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import com.example.integrations.IndexedStorageFile
+import com.example.integrations.RepositoryBrowseSnapshot
+import com.example.integrations.RepositoryFileAnalysis
+import com.example.integrations.StorageIndexer
+import com.example.integrations.WebRefinementReport
+import com.example.integrations.WebResearchService
+import com.example.integrations.WebResearchTool
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import java.util.Locale
+import java.util.UUID
+
+data class SarahChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val isUser: Boolean,
+    val text: String,
+    val expert: CognitiveExpert = CognitiveExpert.EMPATHIC_CHAT,
+    val confidence: Float = 0f,
+    val toolTraces: List<String> = emptyList(),
+    val latencyMs: Long = 0L,
+    val feedbackGiven: Boolean? = null,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val prosodyPitch: Float = 0.87f,
+    val prosodySpeechRate: Float = 0.94f,
+    val terminalBlock: TerminalExecutionBlock? = null,
+    val fileArtifact: com.example.integrations.SarahFileArtifact? = null
+)
+
+sealed interface SarahStreamUpdate {
+    data class Trace(val step: String) : SarahStreamUpdate
+    data class Token(val accumulatedText: String) : SarahStreamUpdate
+    data class Complete(val message: SarahChatMessage) : SarahStreamUpdate
+}
+
+class SarahCognitiveOrchestrator(
+    private val context: Context,
+    private val db: SarahDatabase,
+    private val cloud: SarahCloudRepository,
+    private val prefs: SarahPreferences,
+    val installer: SarahModelInstaller = SarahModelInstaller(context),
+    val neuralRepository: NeuralStateRepository = NeuralStateRepository(db.neuralStateDao()),
+    val batteryUsageService: BatteryUsageService = BatteryUsageService(context).also {
+        BatteryUsageService.setActiveInstance(it)
+    },
+    val neuralEngine: SarahNeuralEngine = SarahNeuralEngine(
+        installer = installer,
+        neuralRepository = neuralRepository,
+        batteryUsageService = batteryUsageService
+    ),
+    val gitHubService: GitHubService = GitHubService(),
+    val gitHubIntegrationTool: GitHubIntegrationTool = GitHubIntegrationTool(gitHubService),
+    val gitHubActivityService: GitHubProjectActivityService = GitHubProjectActivityService(gitHubService),
+    val gitHubMonitorService: GitHubMonitorService = GitHubMonitorService(
+        context = context,
+        db = db,
+        prefs = prefs,
+        activityService = gitHubActivityService,
+        neuralEngine = neuralEngine
+    ),
+    val webResearchTool: WebResearchTool = WebResearchTool(),
+    val webService: WebResearchService = WebResearchService(webResearchTool),
+    val storageIndexer: StorageIndexer = StorageIndexer(context),
+    val dataSyncManager: DataSyncManager = DataSyncManager(
+        db = db,
+        cloud = cloud,
+        installer = installer,
+        encodeVector64Csv = { txt -> neuralEngine.compressTo64Csv(neuralEngine.encode(txt)) },
+        onWeightsUpdatedFromCloud = { neuralEngine.ensureInitialized() },
+        exportAssociations = { neuralEngine.exportLearnedAssociations() },
+        importAssociations = { triples, ngrams -> neuralEngine.importLearnedAssociations(triples, ngrams) }
+    ),
+    val snapshotManager: NeuralSnapshotManager = NeuralSnapshotManager(
+        context = context,
+        db = db,
+        neuralRepository = neuralRepository,
+        neuralEngine = neuralEngine,
+        installer = installer
+    ),
+    val sensorAffectPredictor: SensorAffectPredictor = SensorAffectPredictor(context),
+    val englishLexiconLearner: EnglishLexiconLearner = EnglishLexiconLearner(context),
+    val personalityDriver: PersonalityDriver = PersonalityDriver(),
+    val sandboxedTerminal: SandboxedSystemTerminal = SandboxedSystemTerminal(context),
+    val quantumThinkingEngine: com.example.ai.quantum.QuantumThinkingEngine = com.example.ai.quantum.QuantumThinkingEngine(),
+    val humanInteractiveEngine: HumanInteractiveEngine = HumanInteractiveEngine(),
+    val voicePersonalityEngine: DynamicVoicePersonalityEngine = DynamicVoicePersonalityEngine(),
+    val controllerHub: com.example.controller.DualShock4ControllerHub = com.example.controller.DualShock4ControllerHub.getOrCreate(context),
+    val controllerSyncManager: com.example.controller.ControllerProfileSyncManager =
+        com.example.controller.ControllerProfileSyncManager(
+            dao = db.controllerProfileDao(),
+            cloud = cloud
+        )
+) {
+
+    val appContext: Context
+        get() = context.applicationContext
+
+    val monitorScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun isNetworkOnline(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    suspend fun bootstrapForUser(userId: String): ModelWorkspaceMetrics {
+        val metrics = neuralEngine.ensureInitialized()
+        runCatching { gitHubMonitorService.syncFromPreferences() }
+        runCatching {
+            val savedSettings = prefs.settingsFlow.first()
+            val savedMode = runCatching {
+                PersonalityContextMode.valueOf(savedSettings.personalityContextMode)
+            }.getOrDefault(PersonalityContextMode.CASUAL_SARCASM)
+            personalityDriver.setContextMode(savedMode)
+            voicePersonalityEngine.onContextModeChanged(
+                mode = savedMode,
+                adultModeUnlocked = savedSettings.stealthDarkMode && savedSettings.adultModeVerified
+            )
+            val profiles = controllerSyncManager.ensureSeeded(
+                userId = userId,
+                activeProfileIdHint = savedSettings.activeControllerProfileId
+            )
+            profiles.firstOrNull { it.isActive }?.let { controllerHub.updateProfile(it) }
+            controllerHub.setOfflineMode(savedSettings.ds4OfflineMode || savedSettings.localOnlyMode)
+            controllerHub.setLowBatteryThreshold(savedSettings.ds4LowBatteryThreshold)
+        }
+        val existingSkills = db.skillDao().getSkillsSnapshot(userId)
+        if (existingSkills.isEmpty()) {
+            val seedSkills = listOf(
+                SkillNodeEntity(
+                    id = "skill_coding_ast",
+                    userId = userId,
+                    name = "Kotlin & GitHub Inspector",
+                    domain = "Coding",
+                    proficiency = 0.78,
+                    usageCount = 1L,
+                    promptTemplate = "Inspect repo files, trace symbols, propose clean refactors.",
+                    version = 1L
+                ),
+                SkillNodeEntity(
+                    id = "skill_web_synth",
+                    userId = userId,
+                    name = "Live Web Synthesis",
+                    domain = "Research",
+                    proficiency = 0.72,
+                    usageCount = 1L,
+                    promptTemplate = "Fetch live HTML/API abstracts, strip noise, extract KG triples.",
+                    version = 1L
+                ),
+                SkillNodeEntity(
+                    id = "skill_saf_indexer",
+                    userId = userId,
+                    name = "SAF Storage Indexing",
+                    domain = "Storage",
+                    proficiency = 0.74,
+                    usageCount = 1L,
+                    promptTemplate = "Read permitted SAF files safely into 384-d semantic vectors.",
+                    version = 1L
+                ),
+                SkillNodeEntity(
+                    id = "skill_vision_sobel",
+                    userId = userId,
+                    name = "On-Device Vision Telemetry",
+                    domain = "Multimodal",
+                    proficiency = 0.69,
+                    usageCount = 1L,
+                    promptTemplate = "Analyze palette, Sobel edge density, contrast, and scene layout.",
+                    version = 1L
+                ),
+                SkillNodeEntity(
+                    id = "skill_empathic_wit",
+                    userId = userId,
+                    name = "Max Black Deadpan & Real-Talk",
+                    domain = "Companion",
+                    proficiency = 0.88,
+                    usageCount = 1L,
+                    promptTemplate = "Channel Max Black's sharp Brooklyn sarcasm, husky alto timing, and fierce loyalty.",
+                    version = 1L
+                ),
+                SkillNodeEntity(
+                    id = "skill_english_pragmatics",
+                    userId = userId,
+                    name = "English Pragmatics & Idiom Mastery",
+                    domain = "Language",
+                    proficiency = 0.76,
+                    usageCount = 1L,
+                    promptTemplate = "Continuously learn English words, idioms, and context-matched vocal delivery cues.",
+                    version = 1L
+                )
+            )
+            seedSkills.forEach { db.skillDao().upsertSkill(it) }
+            db.opsDao().insertNotice(
+                LearningNoticeEntity(
+                    userId = userId,
+                    title = "Sarah-Neural v1 Installed Locally",
+                    summary = "I unpacked my 384-d semantic encoder, trainable MLP weights, and Knowledge Graph into ${metrics.installedPath} (${metrics.totalBytes / 1024} KB). Ready to learn from you!",
+                    metricDelta = "${metrics.parameterCount} params"
+                )
+            )
+            recordAudit(
+                userId = userId,
+                action = "MODEL_INSTALL",
+                pipeline = "LOCAL",
+                detail = "Initialized Sarah-Neural v1 (${metrics.totalBytes} bytes) at ${metrics.installedPath}",
+                status = "SUCCESS",
+                latencyMs = 18L
+            )
+        }
+        return metrics
+    }
+
+    fun respondStreaming(
+        userId: String,
+        query: String,
+        attachedBitmap: Bitmap? = null,
+        viaVoice: Boolean = false
+    ): Flow<SarahStreamUpdate> = flow {
+        val startMs = System.currentTimeMillis()
+        val settings = prefs.settingsFlow.first()
+        val traces = mutableListOf<String>()
+        val online = !settings.localOnlyMode && isNetworkOnline()
+        if (settings.localOnlyMode) {
+            traces.add("Local-Only Privacy")
+        }
+
+        emit(SarahStreamUpdate.Trace("Fusing hardware sensors & cadence kinematics..."))
+        val affectSnapshot = sensorAffectPredictor.recordInteractionCadence(query)
+        val adultModeUnlocked = settings.stealthDarkMode && settings.adultModeVerified
+        traces.add("Affect: ${affectSnapshot.state.shortBadge}")
+        if (adultModeUnlocked) {
+            traces.add("18+ Dark Mode")
+        }
+
+        // Sandboxed Terminal Interception directly inside Chat (!cmd, /run cmd, exec: cmd, etc.)
+        val chatTerminalCmd = if (attachedBitmap == null) sandboxedTerminal.extractChatCommand(query) else null
+        if (chatTerminalCmd != null) {
+            emit(SarahStreamUpdate.Trace("Executing in Sandboxed Terminal (/sandbox)..."))
+            val cmdStart = System.currentTimeMillis()
+            val block = if (sandboxedTerminal.isLocalSystemCommand(chatTerminalCmd)) {
+                sandboxedTerminal.execute(chatTerminalCmd)
+            } else {
+                val (out, code) = executeTerminalCommand(userId, chatTerminalCmd)
+                TerminalExecutionBlock(
+                    command = chatTerminalCmd,
+                    output = out,
+                    exitCode = code,
+                    durationMs = (System.currentTimeMillis() - cmdStart).coerceAtLeast(1L),
+                    workingDir = SandboxedSystemTerminal.VIRTUAL_SANDBOX_PATH,
+                    isBlocked = code == 2 || code == 126,
+                    blockedReason = if (code == 2 || code == 126) out else null
+                )
+            }
+            val terminalVoice = voicePersonalityEngine.resolveProfile(
+                contextMode = personalityDriver.state.value.activeContextMode,
+                weights = personalityDriver.state.value.effectiveWeights,
+                affect = affectSnapshot,
+                isTerminalCommand = true,
+                isCodingOrSystemExpert = true,
+                adultModeUnlocked = adultModeUnlocked
+            )
+            traces.add("Sandbox Terminal")
+            traces.add("Voice: ${terminalVoice.inflection.label}")
+            traces.add(if (block.isBlocked) "EXIT BLOCKED" else "EXIT ${block.exitCode}")
+
+            val commentary = voicePersonalityEngine.formatTerminalCommentary(
+                command = chatTerminalCmd,
+                exitCode = block.exitCode,
+                isBlocked = block.isBlocked,
+                durationMs = block.durationMs
+            )
+
+            val totalLatency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            recordAudit(
+                userId = userId,
+                action = "SANDBOX_TERMINAL_CHAT",
+                pipeline = "TERMINAL",
+                detail = "cmd='$chatTerminalCmd' exit=${block.exitCode} blocked=${block.isBlocked} voice=${terminalVoice.inflection.name}",
+                status = if (block.isBlocked) "DENIED" else if (block.exitCode == 0) "SUCCESS" else "WARNING",
+                latencyMs = totalLatency
+            )
+
+            emit(
+                SarahStreamUpdate.Complete(
+                    SarahChatMessage(
+                        isUser = false,
+                        text = commentary,
+                        expert = CognitiveExpert.SYSTEM_TERMINAL,
+                        confidence = if (block.exitCode == 0) 0.99f else 0.85f,
+                        toolTraces = traces,
+                        latencyMs = totalLatency,
+                        prosodyPitch = terminalVoice.pitch,
+                        prosodySpeechRate = terminalVoice.speechRate,
+                        terminalBlock = block
+                    )
+                )
+            )
+            return@flow
+        }
+
+        emit(SarahStreamUpdate.Trace("Routing via Sarah-Neural MLP (384→64→8)..."))
+        val inference = neuralEngine.processInput(query)
+        val effectiveExpert = if (attachedBitmap != null) CognitiveExpert.VISION_AUDIO else inference.expert
+        traces.add("Expert: ${effectiveExpert.label} (${(inference.confidence * 100).toInt()}%)")
+
+        val contextAnalysis = MaxBlackPersonaEngine.analyzeContext(
+            query = query,
+            expert = effectiveExpert,
+            affect = affectSnapshot,
+            adultModeUnlocked = adultModeUnlocked
+        )
+        val learnedEnglishCount = englishLexiconLearner.learnFromUtterance(
+            text = query,
+            subject = contextAnalysis.subject,
+            seriousness = contextAnalysis.seriousness,
+            need = contextAnalysis.need,
+            emotion = affectSnapshot.state
+        )
+        val contextualExpression = englishLexiconLearner.selectContextualExpression(
+            subject = contextAnalysis.subject,
+            seriousness = contextAnalysis.seriousness,
+            need = contextAnalysis.need,
+            emotion = affectSnapshot.state
+        )
+        if (learnedEnglishCount > 0) {
+            traces.add("English +$learnedEnglishCount expr")
+        }
+
+        // 0.5 Advanced Quantum Thinking Pass (Grover Amplitude Amplification + Adaptive System-1/2 Compute)
+        val quantumThought = quantumThinkingEngine.think(
+            query = query,
+            embedding384 = inference.embedding384,
+            expertDistribution = inference.expertDistribution,
+            matchedFacts = inference.matchedGraphFacts,
+            personalityWeights = personalityDriver.state.value.effectiveWeights,
+            batterySnapshot = batteryUsageService.state.value
+        )
+        traces.add("Quantum: ${quantumThought.profileUsed.label} (${quantumThought.dominantSkill.label})")
+
+        // 1. Retrieve relevant offline Room memories via 64-d Cosine + Quantum Phase Interference
+        emit(SarahStreamUpdate.Trace("Querying Room semantic memory & Knowledge Graph..."))
+        val allMemories = db.memoryDao().getMemoriesSnapshot(userId)
+        val queryWords = neuralEngine.tokenizeWords(query).toSet()
+        val queryPhase = (query.hashCode().toDouble() % 628.0) / 100.0
+        val recalledMemories = allMemories.map { mem ->
+            val cos = neuralEngine.cosineSimilarityCsv(inference.embedding384, mem.vectorCsv)
+            val memWords = neuralEngine.tokenizeWords(mem.content).toSet()
+            val lex = if (queryWords.isNotEmpty()) queryWords.intersect(memWords).size.toFloat() / queryWords.size else 0f
+            val classical = (cos * 0.65f) + (lex * 0.35f) + (mem.importance.toFloat() * 0.1f)
+            val score = quantumThinkingEngine.computeQuantumMemoryScore(classical, queryPhase, mem.importance)
+            mem to score
+        }.filter { it.second > 0.18f }
+            .sortedByDescending { it.second }
+            .take(3)
+
+        if (recalledMemories.isNotEmpty()) {
+            traces.add("Memory hits: ${recalledMemories.size}")
+        }
+
+        // 2. Vision pipeline if bitmap attached
+        var visionSection: String? = null
+        if (attachedBitmap != null) {
+            emit(SarahStreamUpdate.Trace("Running Sobel edge & color-cluster vision pipeline..."))
+            val vision = SarahVisionAnalyzer.analyzeBitmap(attachedBitmap)
+            visionSection = vision.summaryNarrative
+            traces.add("Vision: ${vision.sceneClassification}")
+            persistMemory(
+                userId = userId,
+                content = "Visual observation (${vision.aspectLabel}): ${vision.sceneClassification}. Colors: ${vision.dominantColors.joinToString { it.name }}",
+                source = "vision",
+                tags = listOf("vision", "camera"),
+                importance = 0.78
+            )
+            recordAudit(
+                userId = userId,
+                action = "VISION_ANALYZE",
+                pipeline = "VISION",
+                detail = "Analyzed ${vision.width}x${vision.height} frame (${vision.sceneClassification})",
+                status = "SUCCESS",
+                latencyMs = System.currentTimeMillis() - startMs
+            )
+        }
+
+        // 3. Tool Dispatch: Web Research
+        var webSection: String? = null
+        val urlMatch = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE).find(query)
+        val wantsWeb = effectiveExpert == CognitiveExpert.WEB_RESEARCH ||
+            urlMatch != null ||
+            query.lowercase(Locale.US).startsWith("research ") ||
+            query.lowercase(Locale.US).startsWith("search ")
+        if (wantsWeb && attachedBitmap == null) {
+            if (!settings.allowWebResearch) {
+                traces.add("Web Research blocked by Security Policy")
+                recordAudit(userId, "WEB_ACCESS_DENIED", "SECURITY", "Web research blocked by capability toggle", "DENIED", 2L)
+            } else if (!online) {
+                traces.add("Offline: using local memory & KG")
+                recordIncident(userId, "INFO", "WebPipeline", "Offline mode active; web query fell back to local Sarah-Neural memory.", "FLUSH_SYNC_QUEUE")
+            } else {
+                emit(SarahStreamUpdate.Trace("Fetching & parsing live web intelligence via WebResearchTool..."))
+                val targetInput = if (urlMatch != null) {
+                    urlMatch.value
+                } else {
+                    query.replace(Regex("^(search|research|web|lookup)\\s+", RegexOption.IGNORE_CASE), "").trim().ifBlank { query }
+                }
+                webResearchTool.fetchAndRefine(targetInput, neuralEngine).onSuccess { report ->
+                    val web = report.researchResult
+                    traces.add("Web: ${web.title.take(28)} (${web.fetchMs}ms, +${report.triplesLearned} KG)")
+                    webSection = "**Live Web Research — ${web.title}**\nSource: ${web.sourceUrl}\n\n${web.summaryText.take(900)}"
+                    persistMemory(
+                        userId = userId,
+                        content = "Web [${web.title}]: ${web.summaryText.take(1200)}",
+                        source = "web",
+                        tags = listOf("web", "research"),
+                        importance = 0.85
+                    )
+                    recordAudit(
+                        userId = userId,
+                        action = "WEB_FETCH_REFINE",
+                        pipeline = "WEB",
+                        detail = "Refined ${web.sourceUrl} (+${report.triplesLearned} triples, loss ${"%.4f".format(Locale.US, report.lossBefore)}->${"%.4f".format(Locale.US, report.lossAfter)})",
+                        status = "SUCCESS",
+                        latencyMs = web.fetchMs
+                    )
+                }.onFailure { err ->
+                    traces.add("Web error: ${err.localizedMessage?.take(24)}")
+                    recordAudit(userId, "WEB_FETCH_ERR", "WEB", err.localizedMessage ?: "Fetch failed", "ERROR", 10L)
+                }
+            }
+        }
+
+        // 4. Tool Dispatch: GitHub (Repo Search, Issues, Pull Request Activity, & Code Inspection)
+        var githubSection: String? = null
+        val lowerQuery = query.lowercase(Locale.US)
+        val repoMatch = Regex("\\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\\b").find(query)
+        val wantsPrSummary = lowerQuery.contains("pull request") ||
+            Regex("\\b(pr|prs)\\b").containsMatchIn(lowerQuery)
+        val wantsIssues = lowerQuery.contains("issue") || lowerQuery.contains("bugs")
+        val wantsRepoSearch = (lowerQuery.contains("search") || lowerQuery.contains("find")) &&
+            (lowerQuery.contains("repo") || lowerQuery.contains("github"))
+        val wantsGithub = effectiveExpert == CognitiveExpert.CODING_GITHUB ||
+            repoMatch != null ||
+            lowerQuery.contains("github") ||
+            wantsPrSummary ||
+            wantsIssues
+        if (wantsGithub && attachedBitmap == null) {
+            if (!settings.allowGithubAccess) {
+                traces.add("GitHub blocked by Security Policy")
+                recordAudit(userId, "GITHUB_DENIED", "SECURITY", "GitHub access blocked by capability toggle", "DENIED", 2L)
+            } else if (online) {
+                val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat)
+                val tokenOrNull = pat.ifBlank { null }
+                if (repoMatch != null && wantsPrSummary) {
+                    val parts = repoMatch.groupValues[1].split("/")
+                    emit(SarahStreamUpdate.Trace("Summarizing pull request activity for ${parts[0]}/${parts[1]}..."))
+                    gitHubActivityService.summarizePullRequestActivity(
+                        owner = parts[0],
+                        repo = parts[1],
+                        state = "all",
+                        token = tokenOrNull,
+                        neuralEngine = neuralEngine
+                    ).onSuccess { prSummary ->
+                        githubSection = prSummary.narrativeSummary
+                        traces.add("GitHub PRs: ${prSummary.totalCount} (${prSummary.mergedCount} merged)")
+                        persistMemory(
+                            userId = userId,
+                            content = "GitHub PR activity ${parts[0]}/${parts[1]}: ${prSummary.headline}\n${prSummary.narrativeSummary}".take(1400),
+                            source = "github_prs",
+                            tags = listOf("github", "pull_requests", parts[1]),
+                            importance = 0.85
+                        )
+                        recordAudit(
+                            userId = userId,
+                            action = "GITHUB_PR_SUMMARY",
+                            pipeline = "GITHUB",
+                            detail = "${parts[0]}/${parts[1]}: ${prSummary.totalCount} PRs (${prSummary.openCount} open, ${prSummary.mergedCount} merged)",
+                            status = "SUCCESS",
+                            latencyMs = prSummary.latencyMs
+                        )
+                    }.onFailure { err ->
+                        traces.add("GitHub PR error")
+                        recordAudit(userId, "GITHUB_PR_ERR", "GITHUB", err.localizedMessage ?: "PR fetch failed", "ERROR", 40L)
+                    }
+                } else if (repoMatch != null && wantsIssues) {
+                    val parts = repoMatch.groupValues[1].split("/")
+                    val issueState = when {
+                        lowerQuery.contains("closed") -> "closed"
+                        lowerQuery.contains("all") -> "all"
+                        else -> "open"
+                    }
+                    emit(SarahStreamUpdate.Trace("Listing $issueState issues for ${parts[0]}/${parts[1]}..."))
+                    gitHubActivityService.listRepositoryIssues(
+                        owner = parts[0],
+                        repo = parts[1],
+                        state = issueState,
+                        token = tokenOrNull,
+                        neuralEngine = neuralEngine
+                    ).onSuccess { report ->
+                        githubSection = report.summaryText
+                        traces.add("GitHub Issues: ${report.issues.size} ($issueState)")
+                        persistMemory(
+                            userId = userId,
+                            content = "GitHub issues ${parts[0]}/${parts[1]}: ${report.summaryText}".take(1400),
+                            source = "github_issues",
+                            tags = listOf("github", "issues", parts[1]),
+                            importance = 0.84
+                        )
+                        recordAudit(
+                            userId = userId,
+                            action = "GITHUB_LIST_ISSUES",
+                            pipeline = "GITHUB",
+                            detail = "${parts[0]}/${parts[1]}: ${report.issues.size} $issueState issues",
+                            status = "SUCCESS",
+                            latencyMs = report.latencyMs
+                        )
+                    }.onFailure { err ->
+                        traces.add("GitHub issues error")
+                        recordAudit(userId, "GITHUB_ISSUES_ERR", "GITHUB", err.localizedMessage ?: "Issues fetch failed", "ERROR", 40L)
+                    }
+                } else if (repoMatch != null) {
+                    val parts = repoMatch.groupValues[1].split("/")
+                    emit(SarahStreamUpdate.Trace("Browsing & analyzing GitHub ${parts[0]}/${parts[1]} via GitHubIntegrationTool..."))
+                    gitHubIntegrationTool.browseRepositoryTree(
+                        owner = parts[0],
+                        repo = parts[1],
+                        path = "",
+                        token = tokenOrNull,
+                        neuralEngine = neuralEngine
+                    ).onSuccess { snapshot ->
+                        val tree = snapshot.entries.take(12).joinToString("\n") {
+                            "  ${if (it.type == "dir") "📁" else "📄"} ${it.name}"
+                        }
+                        val analysisRes = gitHubIntegrationTool.analyzeRepositoryContext(
+                            owner = parts[0],
+                            repo = parts[1],
+                            token = tokenOrNull,
+                            queryContext = query,
+                            neuralEngine = neuralEngine
+                        ).getOrNull()
+
+                        githubSection = buildString {
+                            appendLine("**GitHub Repository `${parts[0]}/${parts[1]}`**")
+                            appendLine(tree)
+                            analysisRes?.let { analysis ->
+                                appendLine()
+                                appendLine(analysis.summaryReport)
+                            }
+                        }.trim()
+                        val totalTriples = snapshot.triplesLearned + (analysisRes?.triplesLearned ?: 0)
+                        traces.add("GitHub: ${snapshot.entries.size} entries (+$totalTriples KG)")
+                        persistMemory(
+                            userId = userId,
+                            content = "GitHub repo ${parts[0]}/${parts[1]}: ${snapshot.summaryText}\n${analysisRes?.summaryReport.orEmpty()}".take(1400),
+                            source = "github",
+                            tags = listOf("github", parts[1]),
+                            importance = 0.87
+                        )
+                        recordAudit(
+                            userId = userId,
+                            action = "GITHUB_CONTEXT_ANALYZE",
+                            pipeline = "GITHUB",
+                            detail = "Analyzed ${parts[0]}/${parts[1]} (+$totalTriples KG triples)",
+                            status = "SUCCESS",
+                            latencyMs = snapshot.latencyMs + (analysisRes?.latencyMs ?: 0L)
+                        )
+                    }.onFailure { err ->
+                        traces.add("GitHub error")
+                        recordAudit(userId, "GITHUB_ERR", "GITHUB", err.localizedMessage ?: "GitHub error", "ERROR", 40L)
+                    }
+                } else if (wantsRepoSearch) {
+                    val searchTerms = query
+                        .replace(Regex("(?i)\\b(search|find|github|repositories|repository|repos|repo|for|on|me|please|sarah)\\b"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .ifBlank { query.trim() }
+                    emit(SarahStreamUpdate.Trace("Searching GitHub repositories for '$searchTerms'..."))
+                    gitHubActivityService.searchRepositories(searchTerms, tokenOrNull).onSuccess { report ->
+                        githubSection = report.summaryText
+                        traces.add("GitHub Search: ${report.repositories.size} repos")
+                        recordAudit(
+                            userId = userId,
+                            action = "GITHUB_SEARCH_REPOS",
+                            pipeline = "GITHUB",
+                            detail = "Searched '$searchTerms' (${report.repositories.size} repos)",
+                            status = "SUCCESS",
+                            latencyMs = report.latencyMs
+                        )
+                    }.onFailure { err ->
+                        traces.add("GitHub search error")
+                        recordAudit(userId, "GITHUB_SEARCH_ERR", "GITHUB", err.localizedMessage ?: "Search failed", "ERROR", 40L)
+                    }
+                } else if (pat.isNotBlank()) {
+                    emit(SarahStreamUpdate.Trace("Fetching your authenticated GitHub repos..."))
+                    gitHubIntegrationTool.listMyRepos(pat).onSuccess { repos ->
+                        val summary = repos.take(8).joinToString("\n") {
+                            "• **${it.fullName}** (${it.language ?: "Multi"}, ★${it.stars}) — ${it.description ?: "No description"}"
+                        }
+                        githubSection = "**Your GitHub Repositories (${repos.size} recent)**\n$summary"
+                        traces.add("GitHub: ${repos.size} repos")
+                        recordAudit(userId, "GITHUB_LIST", "GITHUB", "Loaded ${repos.size} repos via encrypted PAT", "SUCCESS", 90L)
+                    }
+                }
+            }
+        }
+
+        // 5. Synthesize Sarah-Neural v1's Max Black persona response & modulate via PersonalityDriver
+        emit(SarahStreamUpdate.Trace("Synthesizing Max Black persona response..."))
+        val markovFlourish = neuralEngine.generateMarkovInsight(queryWords.firstOrNull() ?: "sarah")
+        val rawReply = buildSarahResponse(
+            query = query,
+            inference = inference,
+            effectiveExpert = effectiveExpert,
+            recalledMemories = recalledMemories,
+            visionSection = visionSection,
+            webSection = webSection,
+            githubSection = githubSection,
+            markovFlourish = markovFlourish,
+            online = online,
+            viaVoice = viaVoice,
+            contextAnalysis = contextAnalysis,
+            affect = affectSnapshot,
+            adultModeUnlocked = adultModeUnlocked,
+            learnedExpression = contextualExpression
+        )
+        val modulation = personalityDriver.modulateResponse(
+            rawResponse = rawReply,
+            query = query,
+            context = contextAnalysis,
+            affect = affectSnapshot,
+            adultModeUnlocked = adultModeUnlocked
+        )
+        val voiceProfile = voicePersonalityEngine.resolveProfile(
+            contextMode = personalityDriver.state.value.activeContextMode,
+            weights = modulation.effectiveWeights,
+            analysis = contextAnalysis,
+            sentiment = modulation.sentiment,
+            affect = affectSnapshot,
+            isTerminalCommand = false,
+            isCodingOrSystemExpert = effectiveExpert == CognitiveExpert.SYSTEM_TERMINAL || effectiveExpert == CognitiveExpert.CODING_GITHUB,
+            adultModeUnlocked = adultModeUnlocked
+        )
+        val humanPlan = humanInteractiveEngine.planExpressiveDelivery(
+            query = query,
+            affect = affectSnapshot,
+            basePitch = voiceProfile.pitch,
+            baseRate = voiceProfile.speechRate,
+            viaVoice = viaVoice
+        )
+        val continuityTopic = humanInteractiveEngine.recentContinuityHint(query)
+        val enrichedReply = buildString {
+            humanPlan.backchannelPrefix?.let { append(it) }
+            append(modulation.modulatedResponse)
+            if (quantumThought.reasoningBrief.isNotBlank() &&
+                quantumThought.profileUsed == com.example.ai.quantum.QuantumPerformanceProfile.DEEP_STRENGTH
+            ) {
+                append("\n\n")
+                append(quantumThought.reasoningBrief)
+            }
+            if (continuityTopic != null && !modulation.modulatedResponse.contains(continuityTopic, ignoreCase = true)) {
+                append("\n(Building on $continuityTopic.)")
+            }
+        }
+        val fullReply = enrichedReply
+        traces.add("Voice: ${voiceProfile.inflection.label}")
+        traces.add("Driver: ${modulation.modulationTrace}")
+        traces.add("Human: ${humanPlan.styleCue}")
+
+        // Stream chunks smoothly with adaptive speed/performance pacing
+        val words = fullReply.split(" ")
+        val sb = StringBuilder()
+        val chunkSize = quantumThought.profileUsed.streamChunkWords
+        val chunkDelay = quantumThought.profileUsed.streamDelayMs
+        var idx = 0
+        while (idx < words.size) {
+            val end = (idx + chunkSize).coerceAtMost(words.size)
+            for (k in idx until end) {
+                if (sb.isNotEmpty()) sb.append(" ")
+                sb.append(words[k])
+            }
+            emit(SarahStreamUpdate.Token(sb.toString()))
+            delay(chunkDelay)
+            idx = end
+        }
+
+        // 6. Online learning: distill interaction into local model, English lexicon, working memory & Room skills
+        humanInteractiveEngine.recordTurn(query, effectiveExpert, affectSnapshot)
+        val learnedTriples = neuralEngine.learnFromText(query, if (viaVoice) "voice" else "chat")
+        persistMemory(
+            userId = userId,
+            content = "Q: $query\nA: ${fullReply.take(500)}",
+            source = if (viaVoice) "voice" else "chat",
+            tags = listOf(effectiveExpert.domain.lowercase(Locale.US), if (viaVoice) "voice" else "chat"),
+            importance = 0.72
+        )
+        incrementSkillUsage(userId, effectiveExpert.domain)
+        if (learnedEnglishCount > 0) {
+            incrementSkillUsage(userId, "Language")
+        }
+
+        val totalLatency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        recordAudit(
+            userId = userId,
+            action = if (viaVoice) "VOICE_INFERENCE" else "LOCAL_INFERENCE",
+            pipeline = if (viaVoice) "VOICE" else "LOCAL",
+            detail = "Expert=${effectiveExpert.label} quantum=${quantumThought.profileUsed.label} skill=${quantumThought.dominantSkill.label} coherence=${"%.2f".format(Locale.US, quantumThought.coherenceScore)} affect=${affectSnapshot.state.shortBadge}",
+            status = "SUCCESS",
+            latencyMs = totalLatency
+        )
+
+        emit(
+            SarahStreamUpdate.Complete(
+                SarahChatMessage(
+                    isUser = false,
+                    text = fullReply,
+                    expert = effectiveExpert,
+                    confidence = maxOf(inference.confidence, quantumThought.coherenceScore.toFloat()),
+                    toolTraces = traces,
+                    latencyMs = totalLatency,
+                    prosodyPitch = humanPlan.pitch,
+                    prosodySpeechRate = humanPlan.speechRate
+                )
+            )
+        )
+    }
+
+    private fun buildSarahResponse(
+        query: String,
+        inference: InferenceResult,
+        effectiveExpert: CognitiveExpert,
+        recalledMemories: List<Pair<MemoryChunkEntity, Float>>,
+        visionSection: String?,
+        webSection: String?,
+        githubSection: String?,
+        markovFlourish: String,
+        online: Boolean,
+        viaVoice: Boolean,
+        contextAnalysis: ConversationalContextAnalysis,
+        affect: SensorAffectSnapshot,
+        adultModeUnlocked: Boolean,
+        learnedExpression: LearnedEnglishExpression?
+    ): String {
+        val opener = MaxBlackPersonaEngine.composeOpener(
+            query = query,
+            analysis = contextAnalysis,
+            affect = affect,
+            expert = effectiveExpert,
+            confidence = inference.confidence,
+            adultModeUnlocked = adultModeUnlocked,
+            online = online,
+            viaVoice = viaVoice,
+            learnedExpression = learnedExpression
+        )
+
+        return buildString {
+            appendLine(opener)
+            inference.mathResult?.let { ans ->
+                appendLine()
+                appendLine("**Computed Result:** `$ans`")
+            }
+            visionSection?.let {
+                appendLine()
+                appendLine(it)
+            }
+            webSection?.let {
+                appendLine()
+                appendLine(it)
+            }
+            githubSection?.let {
+                appendLine()
+                appendLine(it)
+            }
+            if (inference.matchedGraphFacts.isNotEmpty()) {
+                appendLine()
+                appendLine("**Knowledge Graph Connections:**")
+                inference.matchedGraphFacts.forEach { triple ->
+                    appendLine("• *${triple.subject}* ${triple.predicate.replace('_', ' ')} *${triple.obj}*")
+                }
+            }
+            if (recalledMemories.isNotEmpty()) {
+                appendLine()
+                appendLine("**Relevant Memory Recall:**")
+                recalledMemories.forEach { (mem, score) ->
+                    appendLine("• [${mem.source.uppercase(Locale.US)} • ${(score * 100).toInt()}%] ${mem.content.take(180).replace("\n", " ")}")
+                }
+            }
+            if (visionSection == null && webSection == null && githubSection == null && inference.mathResult == null &&
+                inference.matchedGraphFacts.isEmpty() && recalledMemories.isEmpty() && !contextAnalysis.isAdultTopic
+            ) {
+                appendLine()
+                appendLine("Logged that into local episodic memory & updated my English lexicon: *\"$markovFlourish\"*")
+                appendLine("Tip: Drop a URL, a GitHub `owner/repo`, flip on 18+ Dark Mode in **Workspace → Shadow**, or tap 👍/👎 so my weights get even sharper.")
+            }
+        }.trim()
+    }
+
+    suspend fun applyFeedback(userId: String, query: String, expert: CognitiveExpert, positive: Boolean): Float {
+        val loss = neuralEngine.updateWeights(query, expert, positive)
+        val delta = if (positive) 0.03 else -0.02
+        val skills = db.skillDao().getSkillsSnapshot(userId)
+        val matching = skills.firstOrNull { it.domain.equals(expert.domain, ignoreCase = true) }
+        if (matching != null) {
+            val updated = matching.copy(
+                proficiency = (matching.proficiency + delta).coerceIn(0.1, 0.99),
+                usageCount = matching.usageCount + 1L,
+                syncedToCloud = false,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            db.skillDao().upsertSkill(updated)
+            val currentSettings = prefs.settingsFlow.first()
+            if (!currentSettings.localOnlyMode) {
+                runCatching {
+                    cloud.upsertSkill(
+                        skillId = updated.id,
+                        name = updated.name,
+                        domain = updated.domain,
+                        proficiency = updated.proficiency,
+                        usageCount = updated.usageCount,
+                        promptTemplate = updated.promptTemplate,
+                        version = updated.version
+                    )
+                    db.skillDao().markSkillSynced(updated.id)
+                }
+            }
+        }
+        recordAudit(
+            userId = userId,
+            action = if (positive) "SGD_REINFORCE_POS" else "SGD_REINFORCE_NEG",
+            pipeline = "LOCAL",
+            detail = "Trained ${expert.label} weights via online SGD (loss=${"%.4f".format(Locale.US, loss)})",
+            status = "SUCCESS",
+            latencyMs = 6L
+        )
+        return loss
+    }
+
+    suspend fun ingestIndexedFile(userId: String, file: IndexedStorageFile): Int {
+        val learned = neuralEngine.learnFromText(file.excerpt, "storage")
+        persistMemory(
+            userId = userId,
+            content = "Storage File [${file.displayName} | ${file.mimeType}]: ${file.excerpt.take(1500)}",
+            source = "storage",
+            tags = listOf("storage", file.displayName.substringAfterLast('.', "file")),
+            importance = 0.86
+        )
+        recordAudit(
+            userId = userId,
+            action = "SAF_INDEX_FILE",
+            pipeline = "STORAGE",
+            detail = "Indexed ${file.displayName} (${file.sizeBytes}B, +$learned KG triples)",
+            status = "SUCCESS",
+            latencyMs = 15L
+        )
+        return learned
+    }
+
+    suspend fun persistMemory(
+        userId: String,
+        content: String,
+        source: String,
+        tags: List<String>,
+        importance: Double
+    ): MemoryChunkEntity {
+        val vec384 = neuralEngine.encode(content)
+        val csv64 = neuralEngine.compressTo64Csv(vec384)
+        val entity = MemoryChunkEntity(
+            userId = userId,
+            content = content,
+            source = source,
+            tagsCsv = tags.joinToString(","),
+            vectorCsv = csv64,
+            importance = importance,
+            syncedToCloud = false
+        )
+        db.memoryDao().upsertMemory(entity)
+        val currentSettings = prefs.settingsFlow.first()
+        if (!currentSettings.localOnlyMode) {
+            runCatching {
+                cloud.createMemory(
+                    memoryId = entity.id,
+                    content = entity.content,
+                    source = entity.source,
+                    tags = tags,
+                    importance = entity.importance,
+                    syncedFromLocal = true
+                )
+                db.memoryDao().markMemorySynced(entity.id)
+            }
+        }
+        return entity
+    }
+
+    suspend fun incrementSkillUsage(userId: String, domain: String) {
+        val skills = db.skillDao().getSkillsSnapshot(userId)
+        val skill = skills.firstOrNull { it.domain.equals(domain, ignoreCase = true) } ?: return
+        val updated = skill.copy(
+            usageCount = skill.usageCount + 1L,
+            proficiency = (skill.proficiency + 0.005).coerceAtMost(0.99),
+            syncedToCloud = false,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        db.skillDao().upsertSkill(updated)
+    }
+
+    suspend fun recordAudit(
+        userId: String,
+        action: String,
+        pipeline: String,
+        detail: String,
+        status: String,
+        latencyMs: Long
+    ) {
+        val settings = prefs.settingsFlow.first()
+        val now = System.currentTimeMillis()
+        val hash = SarahCryptoManager.computeChainedAuditHash(
+            prevHash = settings.lastAuditHash,
+            action = action,
+            pipeline = pipeline,
+            detail = detail,
+            timestampMs = now
+        )
+        prefs.updateLastAuditHash(hash)
+        val entry = AuditLogEntity(
+            userId = userId,
+            action = action,
+            pipeline = pipeline,
+            detail = detail,
+            status = status,
+            latencyMs = latencyMs,
+            integrityHash = hash,
+            syncedToCloud = false,
+            createdAtMs = now
+        )
+        db.opsDao().insertAuditLog(entry)
+        if (!settings.localOnlyMode) {
+            runCatching {
+                cloud.appendAuditLog(
+                    logId = entry.id,
+                    action = entry.action,
+                    pipeline = entry.pipeline,
+                    detail = entry.detail,
+                    status = entry.status,
+                    latencyMs = entry.latencyMs,
+                    integrityHash = entry.integrityHash
+                )
+                db.opsDao().markAuditSynced(entry.id)
+            }
+        }
+    }
+
+    suspend fun recordIncident(
+        userId: String,
+        severity: String,
+        component: String,
+        message: String,
+        recoveryAction: String
+    ) {
+        val alert = IncidentAlertEntity(
+            userId = userId,
+            severity = severity,
+            component = component,
+            message = message,
+            recoveryAction = recoveryAction,
+            status = "open",
+            syncedToCloud = false
+        )
+        db.opsDao().upsertIncident(alert)
+        if (!prefs.settingsFlow.first().localOnlyMode) {
+            runCatching {
+                cloud.createIncident(
+                    incidentId = alert.id,
+                    severity = alert.severity,
+                    component = alert.component,
+                    message = alert.message,
+                    recoveryAction = alert.recoveryAction
+                )
+                db.opsDao().upsertIncident(alert.copy(syncedToCloud = true))
+            }
+        }
+    }
+
+    suspend fun executeTerminalCommand(userId: String, rawCmd: String): Pair<String, Int> {
+        val start = System.currentTimeMillis()
+        val cmd = rawCmd.trim()
+        if (cmd.isBlank()) return "" to 0
+        val parts = cmd.split(Regex("\\s+"))
+        val verb = parts[0].lowercase(Locale.US)
+        val argStr = cmd.drop(verb.length).trim()
+        val settings = prefs.settingsFlow.first()
+        if (verb != "ask") {
+            voicePersonalityEngine.resolveProfile(
+                contextMode = personalityDriver.state.value.activeContextMode,
+                weights = personalityDriver.state.value.effectiveWeights,
+                isTerminalCommand = true,
+                isCodingOrSystemExpert = true,
+                adultModeUnlocked = settings.stealthDarkMode && settings.adultModeVerified
+            )
+        }
+
+        val result: Pair<String, Int> = when (verb) {
+            "help" -> buildString {
+                appendLine("Sarah-Neural Console v1.0 — Available Commands:")
+                appendLine("  status               Show local neural & cloud sync telemetry")
+                appendLine("  health check         Execute multi-point Sarah-Neural diagnostic health check")
+                appendLine("  tensors [slice]      View internal state tensors (ReLU, Softmax, Hebbian, Room)")
+                appendLine("  weight reset         Reset local & Room weight matrices to calibrated baseline")
+                appendLine("  model inspect        Inspect filesDir/sarah_model/ weight matrices & norms")
+                appendLine("  model train          Run experience replay MLP training loop")
+                appendLine("  model service        Start MLPTrainingLoop Background Service pass")
+                appendLine("  model prune          Prune near-zero activation nodes in Room & weights")
+                appendLine("  model hebbian [txt]  Run Oja-Hebbian plasticity & inspect synaptic norm")
+                appendLine("  memory search <q>    Semantic cosine + lexical search in Room")
+                appendLine("  skills list          List learned skills & proficiency scores")
+                appendLine("  skills evolve <topic> Propose a new self-authored skill upgrade")
+                appendLine("  github repos         List repositories using encrypted PAT")
+                appendLine("  github search <q>    Search GitHub repositories")
+                appendLine("  github issues <o/r>  List open/closed/all issues for a repository")
+                appendLine("  github prs <o/r>     Summarize pull request activity for a repository")
+                appendLine("  github digest <o/r>  Combined issues & pull requests summary")
+                appendLine("  monitor status|poll  Monitor watched GitHub repos & summarize issues/PRs")
+                appendLine("  monitor add|rm <o/r> Watch or unwatch a GitHub repository")
+                appendLine("  monitor start|stop   Start or stop automated background repo polling")
+                appendLine("  github inspect <o/r> Browse repo tree & extract neural architecture")
+                appendLine("  github read <o/r> <p> Retrieve & analyze repo file with Sarah-Neural")
+                appendLine("  web fetch <url>      Fetch & index live web page")
+                appendLine("  web search <query>   Query live web knowledge & extract KG triples")
+                appendLine("  audit tail           Show last 6 SHA-256 chained audit logs")
+                appendLine("  sync [strategy]      Run bidirectional Room<->Firestore & weight FedAvg sync")
+                appendLine("  flush sync           Push & reconcile all pending offline Room data")
+                appendLine("  ask <prompt>         Query Sarah-Neural directly")
+                appendLine("  uname / uptime / free / df / cpu / ps / net / ls / cat / pwd / date / whoami / env / echo / sysinfo")
+                append("  clear                Clear terminal output buffer")
+            } to 0
+
+            "status" -> {
+                val m = neuralEngine.getMetrics()
+                val unsynced = countPendingSync(userId)
+                buildString {
+                    appendLine("Core Engine   : Sarah-Neural-v1 (${m.parameterCount} params)")
+                    appendLine("Model Path    : ${m.installedPath}")
+                    appendLine("Disk Footprint: ${m.totalBytes / 1024} KB (Healthy=${m.isHealthy})")
+                    appendLine("Epochs / Loss : ${m.epochsTrained} epochs | loss=${"%.4f".format(Locale.US, m.lastTrainingLoss)}")
+                    appendLine("Network / Sync: ${if (isNetworkOnline()) "ONLINE" else "OFFLINE"} | pending=$unsynced")
+                    append("GitHub Vault  : ${if (settings.hasGithubToken) "AES-256-GCM PAT Active" else "Not configured"}")
+                } to 0
+            }
+
+            "model" -> when (parts.getOrNull(1)?.lowercase(Locale.US)) {
+                "inspect" -> {
+                    val m = neuralEngine.getMetrics()
+                    val hebb = neuralEngine.getHebbianTelemetry()
+                    val roomMatrices = neuralRepository.getWeightMatricesSnapshot()
+                    val roomAct = neuralEngine.getPersistedActivationState()
+                    val roomNodes = neuralEngine.getHebbianMemoryNodes()
+                    buildString {
+                        appendLine("Local Storage Directory: ${m.installedPath}")
+                        m.artifacts.forEach { art ->
+                            appendLine("  • ${art.fileName.padEnd(28)} ${art.sizeBytes} B  (${art.description})")
+                        }
+                        appendLine("Room SQLite Neural Store: ${roomMatrices.size} matrices | ${roomNodes.size} Hebbian nodes")
+                        roomAct?.let { act ->
+                            appendLine("Persisted Activation   : ${act.activeExpertLabel} (${(act.confidence * 100).toInt()}%) | energy=${"%.3f".format(Locale.US, act.synapticEnergy)}")
+                        }
+                        appendLine("MLP Accuracy: ${(m.mlpTrainingAccuracy * 100).toInt()}% | Loss: ${"%.4f".format(Locale.US, m.lastTrainingLoss)}")
+                        appendLine("Hebbian Synapses: steps=${hebb.stepsTotal} | ||W_lat||F=${"%.3f".format(Locale.US, hebb.latentFrobeniusNorm)} | ||H||F=${"%.3f".format(Locale.US, hebb.bridgeFrobeniusNorm)} | active=${(hebb.activeSynapseRatio * 100).toInt()}%")
+                        append("KG Triples: ${m.kgTripleCount} | N-Gram States: ${m.ngramStatesCount}")
+                    } to 0
+                }
+                "train" -> {
+                    val mems = db.memoryDao().getMemoriesSnapshot(userId)
+                    val rep = neuralEngine.updateWeightsBatch(mems)
+                    "Replay Complete: ${rep.samplesTrained} samples | loss ${"%.4f".format(Locale.US, rep.avgLossBefore)} → ${"%.4f".format(Locale.US, rep.avgLossAfter)} | acc=${(rep.accuracyAfter * 100).toInt()}% | hebbian=${rep.hebbianUpdatesTotal} (${rep.durationMs}ms)" to 0
+                }
+                "service" -> {
+                    MLPTrainingLoop.start(context, userId, epochs = 4, asForeground = false)
+                    "Started MLPTrainingLoop Background Service (phase=${MLPTrainingLoop.statusFlow.value.phase}). Check Neural State tab for live metrics." to 0
+                }
+                "hebbian" -> {
+                    val sample = parts.drop(2).joinToString(" ")
+                        .ifBlank { "self-improving on-device neural architecture and memory recall" }
+                    val t = neuralEngine.triggerHebbianLearning(sample, CognitiveExpert.MEMORY_RECALL, reward = 0.9f)
+                    "Hebbian Plasticity Updated: steps=${t.stepsTotal} | ||W_lat||F=${"%.3f".format(Locale.US, t.latentFrobeniusNorm)} | ||H_bridge||F=${"%.3f".format(Locale.US, t.bridgeFrobeniusNorm)} | active=${(t.activeSynapseRatio * 100).toInt()}%" to 0
+                }
+                "tensors", "state" -> inspectStateTensorsForTerminal(parts.getOrNull(2))
+                "health", "diagnose", "diagnostics" -> executeDiagnosticHealthCheck(userId, settings)
+                "reset" -> executeManualWeightResetForTerminal()
+                "prune" -> executeWeightPruningForTerminal(userId)
+                else -> "Usage: model inspect | model train | model service | model prune | model hebbian [prompt] | model tensors | model health | model reset" to 1
+            }
+
+            "prune" -> executeWeightPruningForTerminal(userId)
+
+            "tensors", "tensor" -> inspectStateTensorsForTerminal(parts.getOrNull(1))
+
+            "health", "diagnose", "diagnostics" -> executeDiagnosticHealthCheck(userId, settings)
+
+            "weight" -> when (parts.getOrNull(1)?.lowercase(Locale.US)) {
+                "reset" -> executeManualWeightResetForTerminal()
+                "inspect", "tensors" -> inspectStateTensorsForTerminal(parts.getOrNull(2))
+                else -> "Usage: weight reset | weight tensors" to 1
+            }
+
+            "reset" -> {
+                val sub = parts.getOrNull(1)?.lowercase(Locale.US)
+                if (sub == null || sub == "weights" || sub == "model") {
+                    executeManualWeightResetForTerminal()
+                } else {
+                    "Usage: reset weights | weight reset | model reset" to 1
+                }
+            }
+
+            "memory" -> {
+                val q = cmd.removePrefix("memory").trim().removePrefix("search").trim()
+                val vec = neuralEngine.encode(q)
+                val hits = db.memoryDao().getMemoriesSnapshot(userId)
+                    .map { it to neuralEngine.cosineSimilarityCsv(vec, it.vectorCsv) }
+                    .sortedByDescending { it.second }
+                    .take(5)
+                if (hits.isEmpty()) "No local memories indexed yet." to 0
+                else hits.joinToString("\n") { (m, s) ->
+                    "[${m.source.uppercase(Locale.US)} ${(s * 100).toInt()}%] ${m.content.take(120).replace("\n", " ")}"
+                } to 0
+            }
+
+            "skills" -> when (parts.getOrNull(1)?.lowercase(Locale.US)) {
+                "list" -> {
+                    val list = db.skillDao().getSkillsSnapshot(userId)
+                    list.joinToString("\n") {
+                        "• ${it.name} [${it.domain}] — ${(it.proficiency * 100).toInt()}% (${it.usageCount} runs, v${it.version})"
+                    } to 0
+                }
+                "evolve" -> {
+                    val topic = parts.drop(2).joinToString(" ").ifBlank { "Memory & Reasoning" }
+                    val evo = SkillEvolutionEntity(
+                        userId = userId,
+                        title = "Prompt & Heuristic Evolution: $topic",
+                        moduleName = "SarahCognitiveRouter",
+                        rationale = "Triggered via terminal `skills evolve` to refine domain routing and KG weights for $topic.",
+                        proposedDiff = "+ Add boosted bigram anchor for '$topic'\n+ Increase KG 2-hop weight by +0.08",
+                        status = "pending"
+                    )
+                    db.skillDao().upsertEvolution(evo)
+                    runCatching {
+                        cloud.createEvolution(evo.id, evo.title, evo.moduleName, evo.rationale, evo.proposedDiff, "pending")
+                    }
+                    "Created evolution proposal [${evo.id.take(8)}] for '$topic'. Review it in Memory & Skills!" to 0
+                }
+                else -> "Usage: skills list | skills evolve <topic>" to 1
+            }
+
+            "github", "gh" -> {
+                if (settings.localOnlyMode) {
+                    "DENIED: Local-Only Privacy Mode is active — GitHub network access is disabled." to 2
+                } else if (!settings.allowGithubAccess) {
+                    "DENIED: GitHub access is disabled in Admin Ops Security Policy." to 2
+                } else {
+                    val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat)
+                    when (parts.getOrNull(1)?.lowercase(Locale.US)) {
+                        "repos" -> {
+                            if (pat.isBlank()) "No encrypted GitHub PAT configured. Add one in Workspace tab." to 1
+                            else gitHubIntegrationTool.listMyRepos(pat).fold(
+                                onSuccess = { repos ->
+                                    repos.take(10).joinToString("\n") {
+                                        "${it.fullName} (${it.language ?: "?"}) ★${it.stars}"
+                                    } to 0
+                                },
+                                onFailure = { "GitHub API error: ${it.localizedMessage}" to 1 }
+                            )
+                        }
+                        "inspect", "browse" -> {
+                            val ownerRepo = parts.getOrNull(2).orEmpty()
+                            val path = parts.getOrNull(3).orEmpty()
+                            val slash = ownerRepo.split("/")
+                            if (slash.size != 2) {
+                                "Usage: github inspect <owner/repo> [path]" to 1
+                            } else {
+                                gitHubIntegrationTool.browseRepositoryTree(
+                                    owner = slash[0],
+                                    repo = slash[1],
+                                    path = path,
+                                    token = pat.ifBlank { null },
+                                    neuralEngine = neuralEngine
+                                ).fold(
+                                    onSuccess = { snap ->
+                                        "${snap.summaryText}\n• Learned +${snap.triplesLearned} KG triples" to 0
+                                    },
+                                    onFailure = { "Browse failed: ${it.localizedMessage}" to 1 }
+                                )
+                            }
+                        }
+                        "read" -> {
+                            val ownerRepo = parts.getOrNull(2).orEmpty()
+                            val path = parts.getOrNull(3).orEmpty()
+                            val slash = ownerRepo.split("/")
+                            if (slash.size != 2 || path.isBlank()) {
+                                "Usage: github read <owner/repo> <file/path>" to 1
+                            } else {
+                                gitHubIntegrationTool.retrieveAndAnalyzeFile(
+                                    owner = slash[0],
+                                    repo = slash[1],
+                                    path = path,
+                                    token = pat.ifBlank { null },
+                                    neuralEngine = neuralEngine
+                                ).fold(
+                                    onSuccess = { analysis ->
+                                        "${analysis.summaryReport}\n---\n${analysis.content.take(1200)}" to 0
+                                    },
+                                    onFailure = { "Read failed: ${it.localizedMessage}" to 1 }
+                                )
+                            }
+                        }
+                        "search" -> {
+                            val q = parts.drop(2).joinToString(" ")
+                            if (q.isBlank()) "Usage: github search <query>" to 1
+                            else gitHubActivityService.searchRepositories(q, pat.ifBlank { null }).fold(
+                                onSuccess = { it.summaryText to 0 },
+                                onFailure = { "GitHub search failed: ${it.localizedMessage}" to 1 }
+                            )
+                        }
+                        "issues" -> {
+                            val ownerRepo = parts.getOrNull(2).orEmpty()
+                            val state = parts.getOrNull(3) ?: "open"
+                            val slash = ownerRepo.split("/")
+                            if (slash.size != 2) "Usage: github issues <owner/repo> [open|closed|all]" to 1
+                            else gitHubActivityService.listRepositoryIssues(
+                                owner = slash[0],
+                                repo = slash[1],
+                                state = state,
+                                token = pat.ifBlank { null },
+                                neuralEngine = neuralEngine
+                            ).fold(
+                                onSuccess = { it.summaryText to 0 },
+                                onFailure = { "Issues fetch failed: ${it.localizedMessage}" to 1 }
+                            )
+                        }
+                        "prs", "pulls" -> {
+                            val ownerRepo = parts.getOrNull(2).orEmpty()
+                            val state = parts.getOrNull(3) ?: "all"
+                            val slash = ownerRepo.split("/")
+                            if (slash.size != 2) "Usage: github prs <owner/repo> [open|closed|all]" to 1
+                            else gitHubActivityService.summarizePullRequestActivity(
+                                owner = slash[0],
+                                repo = slash[1],
+                                state = state,
+                                token = pat.ifBlank { null },
+                                neuralEngine = neuralEngine
+                            ).fold(
+                                onSuccess = { it.narrativeSummary to 0 },
+                                onFailure = { "PR summary failed: ${it.localizedMessage}" to 1 }
+                            )
+                        }
+                        "digest", "summary" -> executeGithubMonitorSubcommand(
+                            userId = userId,
+                            pat = pat,
+                            subArgs = listOf("summary") + parts.drop(2)
+                        )
+                        "watch" -> executeGithubMonitorSubcommand(
+                            userId = userId,
+                            pat = pat,
+                            subArgs = listOf("add") + parts.drop(2)
+                        )
+                        "unwatch" -> executeGithubMonitorSubcommand(
+                            userId = userId,
+                            pat = pat,
+                            subArgs = listOf("remove") + parts.drop(2)
+                        )
+                        "monitor" -> executeGithubMonitorSubcommand(
+                            userId = userId,
+                            pat = pat,
+                            subArgs = parts.drop(2)
+                        )
+                        else -> "Usage: github repos | search <q> | issues <o/r> | prs <o/r> | digest <o/r> | monitor <status|add|rm|summary|poll|start|stop> | inspect <o/r> | read <o/r> <path>" to 1
+                    }
+                }
+            }
+
+            "monitor" -> {
+                if (settings.localOnlyMode) {
+                    "DENIED: Local-Only Privacy Mode is active — GitHub repository monitoring is disabled." to 2
+                } else if (!settings.allowGithubAccess) {
+                    "DENIED: GitHub access is disabled in Admin Ops Security Policy." to 2
+                } else {
+                    val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat)
+                    executeGithubMonitorSubcommand(
+                        userId = userId,
+                        pat = pat,
+                        subArgs = parts.drop(1)
+                    )
+                }
+            }
+
+            "web" -> {
+                if (settings.localOnlyMode) {
+                    "DENIED: Local-Only Privacy Mode is active — Live Web Research is disabled." to 2
+                } else if (!settings.allowWebResearch) {
+                    "DENIED: Web research is disabled in Admin Ops Security Policy." to 2
+                } else {
+                    when (parts.getOrNull(1)?.lowercase(Locale.US)) {
+                        "fetch" -> {
+                            val url = parts.getOrNull(2).orEmpty()
+                            if (url.isBlank()) "Usage: web fetch <https://...>" to 1
+                            else runWebResearchAndRefine(userId, url).fold(
+                                onSuccess = { rep ->
+                                    "${rep.researchResult.title} (${rep.researchResult.wordCount} words, +${rep.triplesLearned} KG triples, loss ${"%.4f".format(Locale.US, rep.lossAfter)})\n${rep.researchResult.summaryText.take(1000)}" to 0
+                                },
+                                onFailure = { "Web fetch error: ${it.localizedMessage}" to 1 }
+                            )
+                        }
+                        "search" -> {
+                            val q = parts.drop(2).joinToString(" ")
+                            if (q.isBlank()) "Usage: web search <topic>" to 1
+                            else runWebResearchAndRefine(userId, q).fold(
+                                onSuccess = { rep ->
+                                    "${rep.researchResult.title} (${rep.researchResult.sourceUrl}, +${rep.triplesLearned} triples, hebbian=${rep.hebbianStepsAfter})\n${rep.researchResult.summaryText.take(900)}" to 0
+                                },
+                                onFailure = { "Search error: ${it.localizedMessage}" to 1 }
+                            )
+                        }
+                        else -> "Usage: web fetch <url> | web search <query>" to 1
+                    }
+                }
+            }
+
+            "audit" -> {
+                val logs = db.opsDao().observeAuditLogs(userId).first().take(6)
+                if (logs.isEmpty()) "Audit log is empty." to 0
+                else logs.joinToString("\n") {
+                    "[${it.status}] ${it.pipeline}:${it.action} (${it.latencyMs}ms) #${it.integrityHash.take(10)}"
+                } to 0
+            }
+
+            "flush" -> {
+                val summary = flushPendingSyncDetailed(userId)
+                formatSyncSummaryForTerminal(summary) to if (summary.errors.isEmpty()) 0 else 1
+            }
+
+            "sync" -> {
+                val strategyArg = parts.getOrNull(1)?.uppercase(Locale.US)
+                val strategy = when (strategyArg) {
+                    "LOCAL", "LOCAL_WINS" -> ConflictResolutionStrategy.LOCAL_WINS
+                    "REMOTE", "REMOTE_WINS" -> ConflictResolutionStrategy.REMOTE_WINS
+                    "EPOCH", "HIGHER_EPOCH_WINS" -> ConflictResolutionStrategy.HIGHER_EPOCH_WINS
+                    "LWW", "LAST_WRITE_WINS" -> ConflictResolutionStrategy.LAST_WRITE_WINS
+                    else -> ConflictResolutionStrategy.FEDERATED_AVG
+                }
+                val summary = flushPendingSyncDetailed(userId, strategy)
+                formatSyncSummaryForTerminal(summary) to if (summary.errors.isEmpty()) 0 else 1
+            }
+
+            "ask" -> {
+                if (argStr.isBlank()) "Usage: ask <your question>" to 1
+                else {
+                    var finalMsg = ""
+                    respondStreaming(userId, argStr).collect { upd ->
+                        if (upd is SarahStreamUpdate.Complete) finalMsg = upd.message.text
+                    }
+                    finalMsg to 0
+                }
+            }
+
+            else -> {
+                if (sandboxedTerminal.isLocalSystemCommand(cmd)) {
+                    val block = sandboxedTerminal.execute(cmd)
+                    block.output to block.exitCode
+                } else {
+                    // Treat unknown input as natural-language query or math expression
+                    val math = neuralEngine.tryEvaluateMath(cmd)
+                    if (math != null) {
+                        "Result: $math" to 0
+                    } else {
+                        "Unknown command '$verb'. Type `help` for commands or `ask $cmd` to talk with Sarah." to 1
+                    }
+                }
+            }
+        }
+
+        val duration = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+        recordAudit(
+            userId = userId,
+            action = "TERMINAL_${verb.uppercase(Locale.US).take(24)}",
+            pipeline = "TERMINAL",
+            detail = "cmd='$cmd' exit=${result.second}",
+            status = if (result.second == 0) "SUCCESS" else if (result.second == 2) "DENIED" else "WARNING",
+            latencyMs = duration
+        )
+        return result
+    }
+
+    private suspend fun executeGithubMonitorSubcommand(
+        userId: String,
+        pat: String,
+        subArgs: List<String>
+    ): Pair<String, Int> {
+        val action = subArgs.firstOrNull()?.lowercase(Locale.US) ?: "status"
+        return when (action) {
+            "status", "list", "ls" -> gitHubMonitorService.formatStatusForTerminal() to 0
+
+            "add", "watch" -> {
+                val repoArg = subArgs.getOrNull(1).orEmpty()
+                if (repoArg.isBlank()) {
+                    "Usage: github monitor add <owner/repo>" to 1
+                } else {
+                    gitHubMonitorService.watchRepository(
+                        rawRepo = repoArg,
+                        userId = userId,
+                        fetchImmediately = true
+                    ).fold(
+                        onSuccess = { digest ->
+                            if (digest != null) {
+                                "Now monitoring `${digest.fullName}`:\n${digest.terminalSummary}" to 0
+                            } else {
+                                "Added `$repoArg` to GitHub monitor watchlist." to 0
+                            }
+                        },
+                        onFailure = { "Monitor add failed: ${it.localizedMessage}" to 1 }
+                    )
+                }
+            }
+
+            "remove", "rm", "unwatch", "del" -> {
+                val repoArg = subArgs.getOrNull(1).orEmpty()
+                if (repoArg.isBlank()) {
+                    "Usage: github monitor remove <owner/repo>" to 1
+                } else {
+                    gitHubMonitorService.unwatchRepository(repoArg).fold(
+                        onSuccess = { remaining ->
+                            "Removed `$repoArg` from monitor watchlist. Remaining: ${if (remaining.isEmpty()) "(none)" else remaining.joinToString(", ")}" to 0
+                        },
+                        onFailure = { "Remove failed: ${it.localizedMessage}" to 1 }
+                    )
+                }
+            }
+
+            "summary", "digest", "report" -> {
+                val repoArg = subArgs.getOrNull(1).orEmpty()
+                if (repoArg.isNotBlank()) {
+                    val parsed = GitHubMonitorService.parseOwnerRepo(repoArg)
+                    if (parsed == null) {
+                        "Usage: github monitor summary <owner/repo>" to 1
+                    } else {
+                        gitHubMonitorService.summarizeRepositoryActivity(
+                            owner = parsed.first,
+                            repo = parsed.second,
+                            token = pat.ifBlank { null },
+                            recordCursor = true
+                        ).fold(
+                            onSuccess = { digest -> digest.terminalSummary to 0 },
+                            onFailure = { "Summary failed: ${it.localizedMessage}" to 1 }
+                        )
+                    }
+                } else {
+                    gitHubMonitorService.pollAllWatchedRepositories(
+                        userId = userId,
+                        emitToTerminalOnSuccess = false
+                    ).fold(
+                        onSuccess = { batch ->
+                            batch.combinedTerminalSummary to if (batch.errors.isEmpty()) 0 else 2
+                        },
+                        onFailure = { "Monitor summary failed: ${it.localizedMessage}" to 1 }
+                    )
+                }
+            }
+
+            "poll", "sync", "refresh", "check" -> {
+                gitHubMonitorService.pollAllWatchedRepositories(
+                    userId = userId,
+                    emitToTerminalOnSuccess = false
+                ).fold(
+                    onSuccess = { batch ->
+                        batch.combinedTerminalSummary to if (batch.errors.isEmpty()) 0 else 2
+                    },
+                    onFailure = { "Monitor poll failed: ${it.localizedMessage}" to 1 }
+                )
+            }
+
+            "start", "on", "enable" -> {
+                val intervalSec = subArgs.getOrNull(1)?.toIntOrNull()
+                    ?: prefs.settingsFlow.first().githubMonitorIntervalSec
+                gitHubMonitorService.startMonitoring(
+                    scope = monitorScope,
+                    userId = userId,
+                    intervalSeconds = intervalSec
+                )
+                val repos = prefs.settingsFlow.first().watchedGithubRepos
+                "Started Sarah GitHub Monitor Service (interval=${intervalSec.coerceIn(30, 86400)}s, watchlist=${repos.size} repo(s)). New issue & PR digests will stream here." to 0
+            }
+
+            "stop", "off", "disable" -> {
+                gitHubMonitorService.stopMonitoring(monitorScope)
+                "Stopped Sarah GitHub Monitor Service." to 0
+            }
+
+            else -> "Usage: github monitor [status | add <o/r> | rm <o/r> | summary [o/r] | poll | start [sec] | stop]" to 1
+        }
+    }
+
+    suspend fun countPendingSync(userId: String): Int {
+        return dataSyncManager.countPendingLocalItems(userId)
+    }
+
+    suspend fun flushPendingSync(
+        userId: String,
+        strategy: ConflictResolutionStrategy = ConflictResolutionStrategy.FEDERATED_AVG
+    ): Int {
+        if (prefs.settingsFlow.first().localOnlyMode) return 0
+        return dataSyncManager.syncAll(userId, strategy).totalSyncedCount
+    }
+
+    suspend fun flushPendingSyncDetailed(
+        userId: String,
+        strategy: ConflictResolutionStrategy = ConflictResolutionStrategy.FEDERATED_AVG
+    ): SyncSummary {
+        if (prefs.settingsFlow.first().localOnlyMode) {
+            return SyncSummary(
+                strategy = strategy,
+                errors = listOf("Cloud sync blocked: Local-Only Privacy Mode is active.")
+            )
+        }
+        return dataSyncManager.syncAll(userId, strategy)
+    }
+
+    private fun formatSyncSummaryForTerminal(summary: SyncSummary): String = buildString {
+        appendLine("DataSyncManager (${summary.strategy.name}): ${summary.totalSyncedCount} synced")
+        appendLine("  Memories : +${summary.memoriesPushed} pushed, +${summary.memoriesPulled} pulled")
+        appendLine("  Hebbian  : +${summary.hebbianNodesPushed} pushed, +${summary.hebbianNodesPulled} pulled, ${summary.hebbianNodesMerged} merged")
+        appendLine("  Assoc/Act: +${summary.associationsPushed} pushed, +${summary.associationsPulled} pulled | activationSynced=${summary.activationStateSynced}")
+        appendLine("  Ops/Meta : ${summary.skillsPushed}/${summary.skillsPulled} skills(p/l), ${summary.evolutionsPushed}/${summary.evolutionsPulled} evo(p/l), ${summary.auditsPushed} audits")
+        summary.matrixDecisions.forEach { d ->
+            appendLine("  Matrix[${d.matrixId}]: ${d.outcome.name} rev=${d.resolvedRevision} ep=${d.resolvedEpochs} loss=${"%.4f".format(Locale.US, d.resolvedLoss)}")
+        }
+        if (summary.errors.isNotEmpty()) {
+            append("Errors: ${summary.errors.joinToString("; ").take(320)}")
+        } else {
+            append("Status: Clean Room <-> Firestore consistency verified.")
+        }
+    }
+
+    suspend fun runWebResearchAndRefine(userId: String, input: String): Result<WebRefinementReport> {
+        val settings = prefs.settingsFlow.first()
+        if (settings.localOnlyMode) {
+            return Result.failure(IllegalStateException("Web research blocked: Local-Only Privacy Mode is active."))
+        }
+        if (!settings.allowWebResearch) {
+            return Result.failure(IllegalStateException("Web research disabled in Admin Ops Security Policy."))
+        }
+        return webResearchTool.fetchAndRefine(input, neuralEngine).onSuccess { rep ->
+            persistMemory(
+                userId = userId,
+                content = "Web [${rep.researchResult.title} | ${rep.researchResult.sourceUrl}]: ${rep.researchResult.summaryText.take(1200)}",
+                source = "web",
+                tags = listOf("web", "research"),
+                importance = 0.86
+            )
+            recordAudit(
+                userId = userId,
+                action = "WEB_TOOL_REFINE",
+                pipeline = "WEB",
+                detail = "${rep.researchResult.sourceUrl} (+${rep.triplesLearned} KG triples, hebbian=${rep.hebbianStepsAfter}, loss=${"%.4f".format(Locale.US, rep.lossAfter)})",
+                status = "SUCCESS",
+                latencyMs = rep.researchResult.fetchMs
+            )
+        }
+    }
+
+    suspend fun refineFromBrowserSnapshot(
+        userId: String,
+        url: String,
+        title: String,
+        domText: String
+    ): Result<WebRefinementReport> {
+        val settings = prefs.settingsFlow.first()
+        if (settings.localOnlyMode) {
+            return Result.failure(IllegalStateException("Browser refinement blocked: Local-Only Privacy Mode is active."))
+        }
+        if (!settings.allowWebResearch) {
+            return Result.failure(IllegalStateException("Web research disabled in Admin Ops Security Policy."))
+        }
+        return webResearchTool.refineFromBrowserSnapshot(
+            url = url,
+            title = title,
+            extractedDomText = domText,
+            neuralEngine = neuralEngine
+        ).onSuccess { rep ->
+            persistMemory(
+                userId = userId,
+                content = "Browser [${rep.researchResult.title} | ${rep.researchResult.sourceUrl}]: ${rep.researchResult.summaryText.take(1200)}",
+                source = "web",
+                tags = listOf("web", "browser"),
+                importance = 0.88
+            )
+            recordAudit(
+                userId = userId,
+                action = "BROWSER_DOM_REFINE",
+                pipeline = "WEB",
+                detail = "${rep.researchResult.sourceUrl} (+${rep.triplesLearned} KG triples, hebbian=${rep.hebbianStepsAfter})",
+                status = "SUCCESS",
+                latencyMs = rep.researchResult.fetchMs
+            )
+        }
+    }
+
+    suspend fun runGithubRepoBrowse(
+        userId: String,
+        repo: GitHubRepoDto,
+        path: String = ""
+    ): Result<RepositoryBrowseSnapshot> {
+        val settings = prefs.settingsFlow.first()
+        if (settings.localOnlyMode) {
+            return Result.failure(IllegalStateException("GitHub access blocked: Local-Only Privacy Mode is active."))
+        }
+        if (!settings.allowGithubAccess) {
+            return Result.failure(IllegalStateException("GitHub access disabled in Admin Ops Security Policy."))
+        }
+        val parts = repo.fullName.split("/")
+        if (parts.size != 2) {
+            return Result.failure(IllegalArgumentException("Invalid repository slug '${repo.fullName}'."))
+        }
+        val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat).ifBlank { null }
+        return gitHubIntegrationTool.browseRepositoryTree(
+            owner = parts[0],
+            repo = parts[1],
+            path = path,
+            token = pat,
+            neuralEngine = neuralEngine
+        ).onSuccess { snap ->
+            recordAudit(
+                userId = userId,
+                action = "GITHUB_BROWSE_TREE",
+                pipeline = "GITHUB",
+                detail = "${repo.fullName}/${path.trim('/')} (${snap.entries.size} entries, +${snap.triplesLearned} KG)",
+                status = "SUCCESS",
+                latencyMs = snap.latencyMs
+            )
+        }
+    }
+
+    suspend fun runGithubIssues(
+        userId: String,
+        repo: GitHubRepoDto,
+        state: String = "open"
+    ): Result<GitHubIssuesReport> {
+        val settings = prefs.settingsFlow.first()
+        if (settings.localOnlyMode) {
+            return Result.failure(IllegalStateException("GitHub issues blocked: Local-Only Privacy Mode is active."))
+        }
+        if (!settings.allowGithubAccess) {
+            return Result.failure(IllegalStateException("GitHub access disabled in Admin Ops Security Policy."))
+        }
+        val parts = repo.fullName.split("/")
+        if (parts.size != 2) {
+            return Result.failure(IllegalArgumentException("Invalid repository slug '${repo.fullName}'."))
+        }
+        val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat).ifBlank { null }
+        return gitHubActivityService.listRepositoryIssues(
+            owner = parts[0],
+            repo = parts[1],
+            state = state,
+            token = pat,
+            neuralEngine = neuralEngine
+        ).onSuccess { report ->
+            recordAudit(
+                userId = userId,
+                action = "GITHUB_LIST_ISSUES",
+                pipeline = "GITHUB",
+                detail = "${repo.fullName}: ${report.issues.size} $state issues",
+                status = "SUCCESS",
+                latencyMs = report.latencyMs
+            )
+        }
+    }
+
+    suspend fun runGithubPullRequestSummary(
+        userId: String,
+        repo: GitHubRepoDto,
+        state: String = "all"
+    ): Result<GitHubPullRequestActivitySummary> {
+        val settings = prefs.settingsFlow.first()
+        if (settings.localOnlyMode) {
+            return Result.failure(IllegalStateException("GitHub PR summary blocked: Local-Only Privacy Mode is active."))
+        }
+        if (!settings.allowGithubAccess) {
+            return Result.failure(IllegalStateException("GitHub access disabled in Admin Ops Security Policy."))
+        }
+        val parts = repo.fullName.split("/")
+        if (parts.size != 2) {
+            return Result.failure(IllegalArgumentException("Invalid repository slug '${repo.fullName}'."))
+        }
+        val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat).ifBlank { null }
+        return gitHubActivityService.summarizePullRequestActivity(
+            owner = parts[0],
+            repo = parts[1],
+            state = state,
+            token = pat,
+            neuralEngine = neuralEngine
+        ).onSuccess { summary ->
+            recordAudit(
+                userId = userId,
+                action = "GITHUB_PR_SUMMARY",
+                pipeline = "GITHUB",
+                detail = "${repo.fullName}: ${summary.totalCount} PRs (${summary.openCount} open, ${summary.mergedCount} merged)",
+                status = "SUCCESS",
+                latencyMs = summary.latencyMs
+            )
+        }
+    }
+
+    suspend fun runGithubFileAnalysis(
+        userId: String,
+        repo: GitHubRepoDto,
+        item: GitHubContentDto,
+        siblingNames: List<String> = emptyList()
+    ): Result<RepositoryFileAnalysis> {
+        val settings = prefs.settingsFlow.first()
+        if (settings.localOnlyMode) {
+            return Result.failure(IllegalStateException("GitHub file analysis blocked: Local-Only Privacy Mode is active."))
+        }
+        if (!settings.allowGithubAccess) {
+            return Result.failure(IllegalStateException("GitHub access disabled in Admin Ops Security Policy."))
+        }
+        val parts = repo.fullName.split("/")
+        if (parts.size != 2) {
+            return Result.failure(IllegalArgumentException("Invalid repository slug '${repo.fullName}'."))
+        }
+        val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat).ifBlank { null }
+        return gitHubIntegrationTool.retrieveAndAnalyzeFile(
+            owner = parts[0],
+            repo = parts[1],
+            path = item.path,
+            token = pat,
+            neuralEngine = neuralEngine,
+            siblingContext = siblingNames,
+            branch = repo.defaultBranch
+        ).onSuccess { analysis ->
+            persistMemory(
+                userId = userId,
+                content = "GitHub [${repo.fullName}/${item.path}]: ${analysis.summaryReport}\n${analysis.content.take(800)}",
+                source = "github",
+                tags = listOf("github", repo.name, analysis.symbols.language.lowercase(Locale.US)),
+                importance = 0.88
+            )
+            recordAudit(
+                userId = userId,
+                action = "GITHUB_CODE_ANALYZE",
+                pipeline = "GITHUB",
+                detail = "${repo.fullName}/${item.path} (+${analysis.triplesLearned} KG, expert=${analysis.inference.expert.label})",
+                status = "SUCCESS",
+                latencyMs = analysis.latencyMs
+            )
+        }
+    }
+
+    private suspend fun executeManualWeightResetForTerminal(): Pair<String, Int> {
+        val before = runCatching { neuralEngine.getMetrics() }.getOrNull()
+        val after = neuralEngine.resetWeightsToBaseline()
+        val snap = neuralEngine.getArchitectureSnapshot()
+        val roomMatrices = neuralRepository.getWeightMatricesSnapshot()
+        val report = buildString {
+            appendLine("Sarah-Neural v1 Manual Weight Reset Complete:")
+            before?.let {
+                appendLine("  Previous : epochs=${it.epochsTrained} | updates=${it.totalUpdates} | loss=${"%.4f".format(Locale.US, it.lastTrainingLoss)}")
+            }
+            appendLine("  Restored : epochs=${after.epochsTrained} | updates=${after.totalUpdates} | loss=${"%.4f".format(Locale.US, after.lastTrainingLoss)} | acc=${(after.mlpTrainingAccuracy * 100).toInt()}%")
+            appendLine("  Params   : ${snap.totalParams} params | Room matrices=${roomMatrices.size} | CRC-32=${snap.storageCrcVerified}")
+            append("  Status   : Baseline MLP, Hebbian, and Room checkpoints re-calibrated.")
+        }
+        return report to if (snap.storageCrcVerified) 0 else 1
+    }
+
+    private suspend fun inspectStateTensorsForTerminal(sliceFilter: String?): Pair<String, Int> {
+        neuralEngine.ensureInitialized()
+        val snap = neuralEngine.getArchitectureSnapshot()
+        val act = neuralEngine.getPersistedActivationState()
+        val matrices = neuralRepository.getWeightMatricesSnapshot()
+        val hebbNodes = neuralEngine.getHebbianMemoryNodes()
+        val filter = sliceFilter?.trim()?.lowercase(Locale.US)
+
+        fun formatSlice(csv: String?, limit: Int = 8): String {
+            if (csv.isNullOrBlank()) return "[]"
+            val vals = csv.split(",").mapNotNull { it.trim().toFloatOrNull() }
+            if (vals.isEmpty()) return "[]"
+            val preview = vals.take(limit).joinToString(", ") { "%.3f".format(Locale.US, it) }
+            val suffix = if (vals.size > limit) ", ... (len=${vals.size})" else ""
+            return "[$preview$suffix]"
+        }
+
+        val out = buildString {
+            appendLine("Sarah-Neural v1 Internal State Tensors:")
+            appendLine("  Pipeline : ${snap.architecturePipeline}")
+            if (filter == null || filter in listOf("weights", "matrix", "matrices", "mlp", "embed")) {
+                appendLine("  Weight Matrices (${matrices.size} in Room):")
+                matrices.forEach { m ->
+                    val shape = if (m.matrixId == "mlp_core") {
+                        val hidden = m.cols ushr 16
+                        val outDim = m.cols and 0xFFFF
+                        "${m.rows}→$hidden→$outDim"
+                    } else {
+                        "${m.rows}×${m.cols}"
+                    }
+                    appendLine("    • ${m.matrixId.padEnd(18)} shape=[$shape] ||W||F=${"%.3f".format(Locale.US, m.frobeniusNorm)} crc=${m.checksumCrc32.toString(16)} (${m.weightBlob.size} B)")
+                }
+            }
+            if (filter == null || filter in listOf("act", "activation", "relu", "softmax", "hebbian", "trace")) {
+                if (act == null) {
+                    appendLine("  Activation State: No persisted tensor snapshot yet.")
+                } else {
+                    appendLine("  Activation Snapshot (query=\"${act.lastQuery.take(44)}\"):")
+                    appendLine("    • Active Expert      : ${act.activeExpertLabel} (${(act.confidence * 100).toInt()}%) | SynapticEnergy=${"%.3f".format(Locale.US, act.synapticEnergy)}")
+                    if (filter == null || filter == "relu" || filter == "activation" || filter == "act") {
+                        appendLine("    • Hidden ReLU [64]   : ${formatSlice(act.hiddenReLuCsv, 8)}")
+                    }
+                    if (filter == null || filter == "softmax" || filter == "activation" || filter == "act") {
+                        val probs = act.expertProbsCsv.split(",").mapNotNull { it.trim().toFloatOrNull() }
+                        val dist = CognitiveExpert.entries.mapIndexed { idx, ex ->
+                            val p = probs.getOrElse(idx) { 0f }
+                            "${ex.domain}=${"%.2f".format(Locale.US, p)}"
+                        }.joinToString(" ")
+                        appendLine("    • Softmax Probs [8]  : $dist")
+                    }
+                    if (filter == null || filter == "hebbian" || filter == "activation" || filter == "act") {
+                        appendLine("    • HebbianLatent [64] : ${formatSlice(act.hebbianConceptCsv, 8)}")
+                    }
+                    if (filter == null || filter == "trace" || filter == "hebbian" || filter == "activation" || filter == "act") {
+                        appendLine("    • EligibilityTr [64] : ${formatSlice(act.eligibilityTraceCsv, 8)}")
+                    }
+                }
+            }
+            appendLine("  Loss Curve Tensor (${snap.recentLossCurve.size}): ${snap.recentLossCurve.takeLast(8).joinToString(", ") { "%.4f".format(Locale.US, it) }}")
+            append("  Hebbian Memory Nodes: ${hebbNodes.size} persisted latent attractors (meanBCM=${"%.4f".format(Locale.US, snap.hebbianTelemetry.meanBcmThreshold)})")
+        }
+        return out to 0
+    }
+
+    private suspend fun executeDiagnosticHealthCheck(
+        userId: String,
+        settings: SarahSettingsState
+    ): Pair<String, Int> {
+        neuralEngine.ensureInitialized()
+        val snap = neuralEngine.getArchitectureSnapshot()
+        val metrics = neuralEngine.getMetrics()
+        val matrices = neuralRepository.getWeightMatricesSnapshot()
+        val act = neuralEngine.getPersistedActivationState()
+        val pendingSync = countPendingSync(userId)
+
+        val embCrcOk = SarahWeightStorage.verifyFileIntegrity(installer.embeddingsFile)
+        val mlpCrcOk = SarahWeightStorage.verifyFileIntegrity(installer.mlpFile)
+        val hebbCrcOk = SarahWeightStorage.verifyFileIntegrity(installer.hebbianFile)
+        val noNaN = !snap.lastLoss.isNaN() && !snap.lastLoss.isInfinite() &&
+            !snap.mlpAccuracy.isNaN() && !snap.hebbianTelemetry.latentFrobeniusNorm.isNaN() &&
+            !snap.hebbianTelemetry.bridgeFrobeniusNorm.isNaN()
+        val encoderVec = neuralEngine.encode("diagnostic tensor health probe")
+        val encoderNorm = kotlin.math.sqrt(encoderVec.fold(0f) { acc, v -> acc + v * v })
+        val mathCheck = neuralEngine.tryEvaluateMath("12 * 8 + 4") == "100"
+        val roomOk = matrices.size >= 3 && act != null
+
+        val rt = Runtime.getRuntime()
+        val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
+        val maxMb = rt.maxMemory() / (1024L * 1024L)
+
+        val allHealthy = embCrcOk && mlpCrcOk && hebbCrcOk && noNaN && (encoderNorm > 0.9f) && mathCheck && roomOk && metrics.isHealthy
+
+        val report = buildString {
+            appendLine("Sarah-Neural v1 Diagnostic Health Check: ${if (allHealthy) "HEALTHY" else "DEGRADED"}")
+            appendLine("  [${if (embCrcOk && mlpCrcOk && hebbCrcOk) "PASS" else "FAIL"}] Disk Storage CRC-32 : emb=$embCrcOk mlp=$mlpCrcOk hebb=$hebbCrcOk (${metrics.totalBytes / 1024} KB)")
+            appendLine("  [${if (roomOk) "PASS" else "WARN"}] Room Persistence    : ${matrices.size}/3 matrices | activation=${act != null}")
+            appendLine("  [${if (noNaN) "PASS" else "FAIL"}] Tensor Numerical Check: loss=${"%.4f".format(Locale.US, snap.lastLoss)} acc=${(snap.mlpAccuracy * 100).toInt()}% ||W_lat||F=${"%.3f".format(Locale.US, snap.hebbianTelemetry.latentFrobeniusNorm)}")
+            appendLine("  [${if (encoderNorm > 0.9f && mathCheck) "PASS" else "FAIL"}] Engine Liveness Probe : ||enc384||=${"%.3f".format(Locale.US, encoderNorm)} | symbolicMath=$mathCheck")
+            appendLine("  [INFO] Training Service    : phase=${MLPTrainingLoop.statusFlow.value.phase} | epochs=${snap.epochsTrained}")
+            appendLine("  [INFO] WeightPruningService: phase=${WeightPruningService.statusFlow.value.phase} | lastPruned=${WeightPruningService.statusFlow.value.nodesPruned} nodes")
+            appendLine("  [INFO] Runtime & Sync      : heap=${usedMb}/${maxMb}MB | network=${if (isNetworkOnline()) "ONLINE" else "OFFLINE"} | pendingSync=$pendingSync")
+            append("  [INFO] Security Policy     : web=${settings.allowWebResearch} github=${settings.allowGithubAccess} saf=${settings.allowStorageIndexing} evolve=${settings.allowBackgroundEvolution}")
+        }
+        return report to if (allHealthy) 0 else 1
+    }
+
+    private suspend fun executeWeightPruningForTerminal(userId: String): Pair<String, Int> {
+        val rep = WeightPruningService.executePruningPass(
+            context = context,
+            userId = userId,
+            db = db,
+            installer = installer,
+            neuralRepository = neuralRepository,
+            prefs = prefs,
+            neuralEngine = neuralEngine
+        )
+        val out = buildString {
+            appendLine("WeightPruningService Pass Complete:")
+            appendLine("  Nodes Inspected : ${rep.nodesInspected} | Pruned=${rep.nodesPruned} | Retained=${rep.nodesRemaining}")
+            appendLine("  Weights Zeroed  : ${rep.weightsZeroed}/${rep.totalWeightsAnalyzed} (sparsity=${"%.2f".format(Locale.US, rep.sparsityRatio * 100f)}%)")
+            appendLine("  Room Reclaimed  : ${rep.reclaimedBytes} B in ${rep.durationMs}ms")
+            append("  Summary         : ${rep.summaryMessage}")
+        }
+        return out to 0
+    }
+}

@@ -1,0 +1,353 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidMemory(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 8000 &&
+             data.source in ['chat', 'github', 'web', 'storage', 'distilled', 'vision', 'voice'] &&
+             data.tags is list && data.tags.size() <= 10 &&
+             (data.tags.size() == 0 || data.tags[0] is string) &&
+             data.importance is number && data.importance >= 0.0 && data.importance <= 1.0 &&
+             data.syncedFromLocal is bool;
+    }
+
+    function isValidSkill(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 60 &&
+             data.proficiency is number && data.proficiency >= 0.0 && data.proficiency <= 1.0 &&
+             data.usageCount is int && data.usageCount >= 0 &&
+             data.promptTemplate is string && data.promptTemplate.size() >= 1 && data.promptTemplate.size() <= 4000 &&
+             data.version is int && data.version >= 1;
+    }
+
+    function isValidEvolution(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.moduleName is string && data.moduleName.size() >= 1 && data.moduleName.size() <= 120 &&
+             data.rationale is string && data.rationale.size() >= 1 && data.rationale.size() <= 2000 &&
+             data.proposedDiff is string && data.proposedDiff.size() >= 1 && data.proposedDiff.size() <= 4000 &&
+             data.status in ['pending', 'applied', 'rolled_back'];
+    }
+
+    function isValidAuditLog(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 120 &&
+             data.pipeline in ['LOCAL', 'GITHUB', 'WEB', 'STORAGE', 'VOICE', 'VISION', 'TERMINAL', 'OPS', 'SECURITY'] &&
+             data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 1000 &&
+             data.status in ['SUCCESS', 'DENIED', 'ERROR', 'WARNING'] &&
+             data.latencyMs is int && data.latencyMs >= 0 &&
+             data.integrityHash is string && data.integrityHash.size() >= 16 && data.integrityHash.size() <= 128;
+    }
+
+    function isValidIncident(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.severity in ['INFO', 'WARN', 'CRITICAL'] &&
+             data.component is string && data.component.size() >= 1 && data.component.size() <= 100 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+             data.recoveryAction is string && data.recoveryAction.size() >= 1 && data.recoveryAction.size() <= 120 &&
+             data.status in ['open', 'acknowledged', 'resolved'];
+    }
+
+    function isValidHebbianNode(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.conceptLabel is string && data.conceptLabel.size() >= 1 && data.conceptLabel.size() <= 160 &&
+             data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 60 &&
+             data.source is string && data.source.size() >= 1 && data.source.size() <= 60 &&
+             data.vector64Csv is string && data.vector64Csv.size() <= 4000 &&
+             data.activationEnergy is number && data.activationEnergy >= 0.0 && data.activationEnergy <= 100.0 &&
+             data.synapticWeight is number && data.synapticWeight >= 0.0 && data.synapticWeight <= 10.0 &&
+             data.firingCount is int && data.firingCount >= 1 &&
+             data.cumulativeReward is number && data.cumulativeReward >= -1000.0 && data.cumulativeReward <= 100000.0 &&
+             data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0;
+    }
+
+    function isValidWeightMatrix(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 80 &&
+             data.rows is int && data.rows >= 1 && data.rows <= 4096 &&
+             data.cols is int && data.cols >= 1 &&
+             data.formatVersion is int && data.formatVersion >= 1 && data.formatVersion <= 10 &&
+             data.weightBlobBase64 is string && data.weightBlobBase64.size() >= 4 && data.weightBlobBase64.size() <= 750000 &&
+             data.biasOrTraceBlobBase64 is string && data.biasOrTraceBlobBase64.size() <= 120000 &&
+             data.checksumCrc32 is int && data.checksumCrc32 >= 0 &&
+             data.frobeniusNorm is number && data.frobeniusNorm >= 0.0 &&
+             data.epochsTrained is int && data.epochsTrained >= 1 &&
+             data.totalUpdates is int && data.totalUpdates >= 0 &&
+             data.lastLoss is number && data.lastLoss >= 0.0 &&
+             data.accuracy is number && data.accuracy >= 0.0 && data.accuracy <= 1.0 &&
+             data.revision is int && data.revision >= 1 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0;
+    }
+
+    function isValidNeuralAssociation(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120 &&
+             data.predicate is string && data.predicate.size() >= 1 && data.predicate.size() <= 60 &&
+             data.obj is string && data.obj.size() >= 1 && data.obj.size() <= 320 &&
+             data.weight is number && data.weight >= 0.0 && data.weight <= 100000.0 &&
+             data.source is string && data.source.size() >= 1 && data.source.size() <= 60 &&
+             data.assocType in ['kg_triple', 'ngram_chain'] &&
+             data.contextTokens is string && data.contextTokens.size() <= 1500 &&
+             data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0;
+    }
+
+    function isValidActivationState(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.lastQuery is string && data.lastQuery.size() <= 300 &&
+             data.activeExpertIndex is int && data.activeExpertIndex >= 0 && data.activeExpertIndex <= 16 &&
+             data.activeExpertLabel is string && data.activeExpertLabel.size() >= 1 && data.activeExpertLabel.size() <= 120 &&
+             data.confidence is number && data.confidence >= 0.0 && data.confidence <= 1.0 &&
+             data.hiddenReLuCsv is string && data.hiddenReLuCsv.size() <= 4000 &&
+             data.hebbianConceptCsv is string && data.hebbianConceptCsv.size() <= 4000 &&
+             data.expertProbsCsv is string && data.expertProbsCsv.size() <= 1000 &&
+             data.eligibilityTraceCsv is string && data.eligibilityTraceCsv.size() <= 4000 &&
+             data.synapticEnergy is number && data.synapticEnergy >= 0.0 && data.synapticEnergy <= 1000.0 &&
+             data.epochsTrained is int && data.epochsTrained >= 1 &&
+             data.hebbianSteps is int && data.hebbianSteps >= 0 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0;
+    }
+
+    function isValidControllerProfile(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.category in ['SYSTEM_NAVIGATION', 'GAMING_PRECISION', 'PRODUCTIVITY'] &&
+             data.cursorSensitivity is number && data.cursorSensitivity >= 0.2 && data.cursorSensitivity <= 4.0 &&
+             data.touchpadSensitivity is number && data.touchpadSensitivity >= 0.2 && data.touchpadSensitivity <= 4.0 &&
+             data.deadzone is number && data.deadzone >= 0.01 && data.deadzone <= 0.45 &&
+             data.predictionHorizonMs is number && data.predictionHorizonMs >= 0.0 && data.predictionHorizonMs <= 30.0 &&
+             data.smoothingFactor is number && data.smoothingFactor >= 0.05 && data.smoothingFactor <= 0.85 &&
+             data.hapticPreset in ['OFF', 'PRECISION_MICRO', 'DUALSENSE_TACTILE', 'RACING_PULSE', 'SILENT_ECO'] &&
+             data.pollingCapHz is int && data.pollingCapHz >= 60 && data.pollingCapHz <= 250 &&
+             data.mappingsJson is string && data.mappingsJson.size() >= 2 && data.mappingsJson.size() <= 4000 &&
+             data.activeProfile is bool &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0;
+    }
+
+    match /users/{userId}/memories/{memoryId} {
+      allow get: if isOwner(userId) && isValidId(memoryId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(memoryId) &&
+                       incoming().keys().hasAll(['userId', 'content', 'source', 'tags', 'importance', 'syncedFromLocal', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'content', 'source', 'tags', 'importance', 'syncedFromLocal', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidMemory(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(memoryId) &&
+                       isValidMemory(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['content', 'source', 'tags', 'importance', 'syncedFromLocal', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(memoryId);
+    }
+
+    match /users/{userId}/skills/{skillId} {
+      allow get: if isOwner(userId) && isValidId(skillId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(skillId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'domain', 'proficiency', 'usageCount', 'promptTemplate', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'domain', 'proficiency', 'usageCount', 'promptTemplate', 'version', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidSkill(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(skillId) &&
+                       isValidSkill(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'domain', 'proficiency', 'usageCount', 'promptTemplate', 'version', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(skillId);
+    }
+
+    match /users/{userId}/evolutions/{evolutionId} {
+      allow get: if isOwner(userId) && isValidId(evolutionId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(evolutionId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'moduleName', 'rationale', 'proposedDiff', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'moduleName', 'rationale', 'proposedDiff', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidEvolution(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(evolutionId) &&
+                       isValidEvolution(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(evolutionId);
+    }
+
+    // Immutable zero-trust audit log: append-only (no client update or delete)
+    match /users/{userId}/audit_logs/{logId} {
+      allow get: if isOwner(userId) && isValidId(logId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll(['userId', 'action', 'pipeline', 'detail', 'status', 'latencyMs', 'integrityHash', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'action', 'pipeline', 'detail', 'status', 'latencyMs', 'integrityHash', 'createdAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /users/{userId}/incidents/{incidentId} {
+      allow get: if isOwner(userId) && isValidId(incidentId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(incidentId) &&
+                       incoming().keys().hasAll(['userId', 'severity', 'component', 'message', 'recoveryAction', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'severity', 'component', 'message', 'recoveryAction', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidIncident(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(incidentId) &&
+                       isValidIncident(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       existing().status != 'resolved' &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(incidentId);
+    }
+
+    match /users/{userId}/hebbian_nodes/{nodeId} {
+      allow get: if isOwner(userId) && isValidId(nodeId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(nodeId) &&
+                       incoming().keys().hasAll(['userId', 'conceptLabel', 'domain', 'source', 'vector64Csv', 'activationEnergy', 'synapticWeight', 'firingCount', 'cumulativeReward', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'conceptLabel', 'domain', 'source', 'vector64Csv', 'activationEnergy', 'synapticWeight', 'firingCount', 'cumulativeReward', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidHebbianNode(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(nodeId) &&
+                       isValidHebbianNode(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['conceptLabel', 'domain', 'source', 'vector64Csv', 'activationEnergy', 'synapticWeight', 'firingCount', 'cumulativeReward', 'clientUpdatedAtMs', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(nodeId);
+    }
+
+    match /users/{userId}/weight_matrices/{matrixId} {
+      allow get: if isOwner(userId) && isValidId(matrixId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(matrixId) &&
+                       incoming().keys().hasAll(['userId', 'modelVersion', 'rows', 'cols', 'formatVersion', 'weightBlobBase64', 'biasOrTraceBlobBase64', 'checksumCrc32', 'frobeniusNorm', 'epochsTrained', 'totalUpdates', 'lastLoss', 'accuracy', 'revision', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'modelVersion', 'rows', 'cols', 'formatVersion', 'weightBlobBase64', 'biasOrTraceBlobBase64', 'checksumCrc32', 'frobeniusNorm', 'epochsTrained', 'totalUpdates', 'lastLoss', 'accuracy', 'revision', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidWeightMatrix(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(matrixId) &&
+                       isValidWeightMatrix(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['modelVersion', 'rows', 'cols', 'formatVersion', 'weightBlobBase64', 'biasOrTraceBlobBase64', 'checksumCrc32', 'frobeniusNorm', 'epochsTrained', 'totalUpdates', 'lastLoss', 'accuracy', 'revision', 'deviceId', 'clientUpdatedAtMs', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(matrixId);
+    }
+
+    match /users/{userId}/neural_associations/{assocId} {
+      allow get: if isOwner(userId) && isValidId(assocId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(assocId) &&
+                       incoming().keys().hasAll(['userId', 'subject', 'predicate', 'obj', 'weight', 'source', 'assocType', 'contextTokens', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'subject', 'predicate', 'obj', 'weight', 'source', 'assocType', 'contextTokens', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidNeuralAssociation(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(assocId) &&
+                       isValidNeuralAssociation(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'predicate', 'obj', 'weight', 'source', 'assocType', 'contextTokens', 'clientUpdatedAtMs', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(assocId);
+    }
+
+    match /users/{userId}/activation_states/{stateId} {
+      allow get: if isOwner(userId) && isValidId(stateId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(stateId) &&
+                       incoming().keys().hasAll(['userId', 'lastQuery', 'activeExpertIndex', 'activeExpertLabel', 'confidence', 'hiddenReLuCsv', 'hebbianConceptCsv', 'expertProbsCsv', 'eligibilityTraceCsv', 'synapticEnergy', 'epochsTrained', 'hebbianSteps', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'lastQuery', 'activeExpertIndex', 'activeExpertLabel', 'confidence', 'hiddenReLuCsv', 'hebbianConceptCsv', 'expertProbsCsv', 'eligibilityTraceCsv', 'synapticEnergy', 'epochsTrained', 'hebbianSteps', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidActivationState(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(stateId) &&
+                       isValidActivationState(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['lastQuery', 'activeExpertIndex', 'activeExpertLabel', 'confidence', 'hiddenReLuCsv', 'hebbianConceptCsv', 'expertProbsCsv', 'eligibilityTraceCsv', 'synapticEnergy', 'epochsTrained', 'hebbianSteps', 'deviceId', 'clientUpdatedAtMs', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(stateId);
+    }
+
+    match /users/{userId}/controller_profiles/{profileId} {
+      allow get: if isOwner(userId) && isValidId(profileId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(profileId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'category', 'cursorSensitivity', 'touchpadSensitivity', 'deadzone', 'predictionHorizonMs', 'smoothingFactor', 'hapticPreset', 'pollingCapHz', 'mappingsJson', 'activeProfile', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'category', 'cursorSensitivity', 'touchpadSensitivity', 'deadzone', 'predictionHorizonMs', 'smoothingFactor', 'hapticPreset', 'pollingCapHz', 'mappingsJson', 'activeProfile', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidControllerProfile(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(profileId) &&
+                       isValidControllerProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'cursorSensitivity', 'touchpadSensitivity', 'deadzone', 'predictionHorizonMs', 'smoothingFactor', 'hapticPreset', 'pollingCapHz', 'mappingsJson', 'activeProfile', 'deviceId', 'clientUpdatedAtMs', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(profileId);
+    }
+  }
+}

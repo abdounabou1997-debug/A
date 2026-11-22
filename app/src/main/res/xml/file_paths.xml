@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path
+        name="sarah_files"
+        path="sarah_files/" />
+    <files-path
+        name="sarah_exports"
+        path="sarah_exports/" />
+    <cache-path
+        name="sarah_cache"
+        path="." />
+</paths>

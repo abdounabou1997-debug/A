@@ -1,0 +1,535 @@
+package com.example.ai
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+enum class VoicePhase {
+    IDLE,
+    INITIALIZING,
+    READY,
+    LISTENING,
+    PROCESSING,
+    COMPLETED,
+    ERROR,
+    UNAVAILABLE
+}
+
+data class VoiceUtteranceResult(
+    val transcript: String,
+    val recognitionConfidence: Float,
+    val alternatives: List<String>,
+    val inference: InferenceResult,
+    val hebbianUpdated: Boolean,
+    val hebbianStepsTotal: Long,
+    val triplesLearned: Int,
+    val processingLatencyMs: Long,
+    val timestampMs: Long
+)
+
+data class VoiceInteractionState(
+    val phase: VoicePhase = VoicePhase.IDLE,
+    val isAvailable: Boolean = true,
+    val isListening: Boolean = false,
+    val isProcessing: Boolean = false,
+    val rmsDb: Float = 0f,
+    val partialTranscript: String = "",
+    val finalTranscript: String = "",
+    val utterancesProcessed: Long = 0L,
+    val hebbianConsolidations: Long = 0L,
+    val latestResult: VoiceUtteranceResult? = null,
+    val statusMessage: String = "Tap Speak to start voice recognition...",
+    val lastErrorCode: Int? = null,
+    val lastError: String? = null
+)
+
+/**
+ * Abstraction over Android [SpeechRecognizer] to guarantee main-looper thread safety
+ * and allow deterministic local JVM Robolectric testing.
+ */
+interface SpeechRecognizerClient {
+    fun isRecognitionAvailable(): Boolean
+    fun setRecognitionListener(listener: RecognitionListener)
+    fun startListening(intent: Intent)
+    fun stopListening()
+    fun cancel()
+    fun destroy()
+}
+
+class AndroidSpeechRecognizerClient(
+    context: Context
+) : SpeechRecognizerClient {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var recognizer: SpeechRecognizer? = null
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    override fun isRecognitionAvailable(): Boolean {
+        return runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
+    }
+
+    override fun setRecognitionListener(listener: RecognitionListener) {
+        runOnMain {
+            if (recognizer == null && SpeechRecognizer.isRecognitionAvailable(appContext)) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+            }
+            recognizer?.setRecognitionListener(listener)
+        }
+    }
+
+    override fun startListening(intent: Intent) {
+        runOnMain {
+            if (recognizer == null && SpeechRecognizer.isRecognitionAvailable(appContext)) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+            }
+            recognizer?.startListening(intent)
+        }
+    }
+
+    override fun stopListening() {
+        runOnMain {
+            recognizer?.stopListening()
+        }
+    }
+
+    override fun cancel() {
+        runOnMain {
+            recognizer?.cancel()
+        }
+    }
+
+    override fun destroy() {
+        runOnMain {
+            recognizer?.destroy()
+            recognizer = null
+        }
+    }
+}
+
+/**
+ * Android [SpeechRecognizer] -> [SarahNeuralEngine] voice interaction pipeline.
+ *
+ * Manages runtime speech recognition lifecycle, partial/final transcript capture,
+ * RMS audio metering, and real-time dispatch into Sarah-Neural v1 (`processInput`,
+ * `learnFromText`, and reward-modulated `triggerHebbianLearning`).
+ */
+class VoiceInteractionPipeline(
+    context: Context,
+    private val neuralEngine: SarahNeuralEngine,
+    private val scope: CoroutineScope,
+    private val autoHebbianConsolidation: Boolean = true,
+    private val recognizerFactory: (Context) -> SpeechRecognizerClient = { ctx ->
+        AndroidSpeechRecognizerClient(ctx)
+    }
+) {
+    private val appContext = context.applicationContext
+    private val _state = MutableStateFlow(VoiceInteractionState())
+    val state: StateFlow<VoiceInteractionState> = _state.asStateFlow()
+
+    private val enginePrepared = AtomicBoolean(false)
+    private val utteranceCounter = AtomicLong(0L)
+    private val hebbianCounter = AtomicLong(0L)
+
+    private val clientLock = Any()
+    @Volatile
+    private var speechClient: SpeechRecognizerClient? = null
+    @Volatile
+    private var onUtteranceReadyCallback: ((VoiceUtteranceResult) -> Unit)? = null
+
+    internal val recognitionListener: RecognitionListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+            _state.update {
+                it.copy(
+                    phase = VoicePhase.READY,
+                    isListening = true,
+                    isProcessing = false,
+                    lastErrorCode = null,
+                    lastError = null,
+                    statusMessage = "Listening... speak to Sarah"
+                )
+            }
+        }
+
+        override fun onBeginningOfSpeech() {
+            _state.update {
+                it.copy(
+                    phase = VoicePhase.LISTENING,
+                    isListening = true,
+                    statusMessage = "Capturing speech..."
+                )
+            }
+        }
+
+        override fun onRmsChanged(rmsdB: Float) {
+            _state.update { it.copy(rmsDb = rmsdB) }
+        }
+
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+        override fun onEndOfSpeech() {
+            _state.update {
+                it.copy(
+                    isListening = false,
+                    rmsDb = 0f,
+                    statusMessage = "Finalizing speech recognition..."
+                )
+            }
+        }
+
+        override fun onError(error: Int) {
+            val message = mapSpeechError(error)
+            _state.update {
+                it.copy(
+                    phase = VoicePhase.ERROR,
+                    isListening = false,
+                    isProcessing = false,
+                    rmsDb = 0f,
+                    lastErrorCode = error,
+                    lastError = message,
+                    statusMessage = message
+                )
+            }
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val partial = partialResults
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (partial.isNotBlank()) {
+                _state.update {
+                    it.copy(
+                        phase = VoicePhase.LISTENING,
+                        partialTranscript = partial,
+                        statusMessage = partial
+                    )
+                }
+            }
+        }
+
+        override fun onResults(results: Bundle?) {
+            val matches = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+            val primaryTranscript = matches.firstOrNull().orEmpty()
+            if (primaryTranscript.isBlank()) {
+                _state.update {
+                    it.copy(
+                        phase = VoicePhase.ERROR,
+                        isListening = false,
+                        isProcessing = false,
+                        rmsDb = 0f,
+                        lastErrorCode = SpeechRecognizer.ERROR_NO_MATCH,
+                        lastError = "No speech recognized. Tap Speak to try again.",
+                        statusMessage = "No speech recognized. Tap Speak to try again."
+                    )
+                }
+                return
+            }
+
+            val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+            val rawConfidence = scores?.firstOrNull()?.takeIf { it in 0f..1f } ?: 0.90f
+            val alternatives = matches.drop(1)
+
+            _state.update {
+                it.copy(
+                    phase = VoicePhase.PROCESSING,
+                    isListening = false,
+                    isProcessing = true,
+                    rmsDb = 0f,
+                    partialTranscript = primaryTranscript,
+                    finalTranscript = primaryTranscript,
+                    statusMessage = "Processing voice via Sarah-Neural..."
+                )
+            }
+
+            scope.launch {
+                try {
+                    val result = processTranscript(
+                        transcript = primaryTranscript,
+                        recognitionConfidence = rawConfidence,
+                        alternatives = alternatives
+                    )
+                    onUtteranceReadyCallback?.invoke(result)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    val errText = t.localizedMessage ?: "Neural voice processing error"
+                    _state.update {
+                        it.copy(
+                            phase = VoicePhase.ERROR,
+                            isListening = false,
+                            isProcessing = false,
+                            lastError = errText,
+                            statusMessage = errText
+                        )
+                    }
+                }
+            }
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+    }
+
+    private fun getOrInitClient(): SpeechRecognizerClient = synchronized(clientLock) {
+        val existing = speechClient
+        if (existing != null) return existing
+        val created = recognizerFactory(appContext)
+        created.setRecognitionListener(recognitionListener)
+        speechClient = created
+        return created
+    }
+
+    fun checkAvailability(): Boolean {
+        val available = runCatching { getOrInitClient().isRecognitionAvailable() }.getOrDefault(false)
+        _state.update {
+            it.copy(
+                isAvailable = available,
+                phase = if (!available && it.phase == VoicePhase.IDLE) VoicePhase.UNAVAILABLE else it.phase
+            )
+        }
+        return available
+    }
+
+    fun buildRecognizerIntent(locale: Locale = Locale.getDefault()): Intent {
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+        }
+    }
+
+    /**
+     * Begins Android [SpeechRecognizer] capture. If [RECORD_AUDIO] permission is missing or
+     * speech recognition service is unavailable, updates [state] gracefully without throwing.
+     */
+    fun startListening(
+        locale: Locale = Locale.getDefault(),
+        onUtteranceProcessed: ((VoiceUtteranceResult) -> Unit)? = null
+    ): Boolean {
+        onUtteranceReadyCallback = onUtteranceProcessed
+
+        val hasAudioPermission = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudioPermission) {
+            val msg = "Microphone permission is required for SpeechRecognizer."
+            _state.update {
+                it.copy(
+                    phase = VoicePhase.ERROR,
+                    isListening = false,
+                    isProcessing = false,
+                    lastErrorCode = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+                    lastError = msg,
+                    statusMessage = msg
+                )
+            }
+            return false
+        }
+
+        val client = getOrInitClient()
+        if (!client.isRecognitionAvailable()) {
+            val msg = "Android SpeechRecognizer service is unavailable on this device."
+            _state.update {
+                it.copy(
+                    phase = VoicePhase.UNAVAILABLE,
+                    isAvailable = false,
+                    isListening = false,
+                    isProcessing = false,
+                    lastError = msg,
+                    statusMessage = msg
+                )
+            }
+            return false
+        }
+
+        _state.update {
+            it.copy(
+                phase = VoicePhase.INITIALIZING,
+                isAvailable = true,
+                isProcessing = false,
+                partialTranscript = "",
+                lastErrorCode = null,
+                lastError = null,
+                statusMessage = "Initializing Android SpeechRecognizer..."
+            )
+        }
+        client.setRecognitionListener(recognitionListener)
+        client.startListening(buildRecognizerIntent(locale))
+        return true
+    }
+
+    fun stopListening() {
+        runCatching { speechClient?.stopListening() }
+        _state.update {
+            it.copy(
+                isListening = false,
+                rmsDb = 0f,
+                statusMessage = "Stopping microphone..."
+            )
+        }
+    }
+
+    fun cancelListening() {
+        runCatching { speechClient?.cancel() }
+        _state.update {
+            it.copy(
+                phase = if (it.isAvailable) VoicePhase.IDLE else VoicePhase.UNAVAILABLE,
+                isListening = false,
+                isProcessing = false,
+                rmsDb = 0f,
+                statusMessage = "Tap Speak to start voice recognition..."
+            )
+        }
+    }
+
+    fun resetSession() {
+        cancelListening()
+        onUtteranceReadyCallback = null
+    }
+
+    fun shutdown() {
+        resetSession()
+        synchronized(clientLock) {
+            runCatching { speechClient?.destroy() }
+            speechClient = null
+        }
+    }
+
+    /**
+     * Feeds recognized speech text directly into [SarahNeuralEngine.processInput],
+     * distills Knowledge Graph / N-gram facts under `"voice"`, and triggers reward-modulated
+     * Hebbian plasticity consolidation.
+     */
+    suspend fun processTranscript(
+        transcript: String,
+        recognitionConfidence: Float = 0.92f,
+        alternatives: List<String> = emptyList()
+    ): VoiceUtteranceResult = withContext(Dispatchers.Default) {
+        val clean = transcript.trim()
+        require(clean.isNotBlank()) { "Voice transcript cannot be blank." }
+
+        val startMs = System.currentTimeMillis()
+        if (enginePrepared.compareAndSet(false, true)) {
+            neuralEngine.ensureInitialized()
+        }
+
+        _state.update {
+            it.copy(
+                phase = VoicePhase.PROCESSING,
+                isListening = false,
+                isProcessing = true,
+                finalTranscript = clean,
+                statusMessage = "Routing speech through Sarah-Neural v1..."
+            )
+        }
+
+        val inference = neuralEngine.processInput(clean)
+        val triplesLearned = neuralEngine.learnFromText(clean, source = "voice")
+
+        var hebbUpdated = false
+        val hebbSteps = if (autoHebbianConsolidation) {
+            val modulatedReward = (0.84f * recognitionConfidence.coerceIn(0.45f, 1.0f))
+            val telemetry = neuralEngine.triggerHebbianLearning(
+                text = "voice speech audio $clean",
+                expert = inference.expert,
+                reward = modulatedReward
+            )
+            hebbUpdated = true
+            hebbianCounter.incrementAndGet()
+            telemetry.stepsTotal
+        } else {
+            neuralEngine.getHebbianTelemetry().stepsTotal
+        }
+
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        BatteryUsageService.activeOrNull()?.recordNeuralWorkload(
+            category = NeuralWorkloadCategory.VOICE,
+            durationMs = latency,
+            operationsCount = 1,
+            intensity = 0.9f
+        )
+        val now = System.currentTimeMillis()
+        val count = utteranceCounter.incrementAndGet()
+        val result = VoiceUtteranceResult(
+            transcript = clean,
+            recognitionConfidence = recognitionConfidence.coerceIn(0f, 1f),
+            alternatives = alternatives,
+            inference = inference,
+            hebbianUpdated = hebbUpdated,
+            hebbianStepsTotal = hebbSteps,
+            triplesLearned = triplesLearned,
+            processingLatencyMs = latency,
+            timestampMs = now
+        )
+
+        _state.update {
+            it.copy(
+                phase = VoicePhase.COMPLETED,
+                isAvailable = true,
+                isListening = false,
+                isProcessing = false,
+                rmsDb = 0f,
+                partialTranscript = clean,
+                finalTranscript = clean,
+                utterancesProcessed = count,
+                hebbianConsolidations = hebbianCounter.get(),
+                latestResult = result,
+                lastErrorCode = null,
+                lastError = null,
+                statusMessage = "Routed to ${inference.expert.label} (${(inference.confidence * 100).toInt()}%)"
+            )
+        }
+        return@withContext result
+    }
+
+    internal fun mapSpeechError(errorCode: Int): String = when (errorCode) {
+        SpeechRecognizer.ERROR_AUDIO -> "Audio recording error — check microphone input."
+        SpeechRecognizer.ERROR_CLIENT -> "Speech client cancelled or busy."
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission (RECORD_AUDIO) required."
+        SpeechRecognizer.ERROR_NETWORK -> "Network speech service error — offline recognizer unavailable."
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech network request timed out."
+        SpeechRecognizer.ERROR_NO_MATCH -> "Could not recognize speech — tap Speak to try again."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "SpeechRecognizer busy — wait a moment and retry."
+        SpeechRecognizer.ERROR_SERVER -> "Speech recognition server error — tap Speak to retry."
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected — tap Speak when ready."
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "Selected language not supported by recognizer."
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Speech recognition language pack unavailable."
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "Too many speech requests — try again shortly."
+        else -> "Speech service code $errorCode — tap Speak to retry."
+    }
+}

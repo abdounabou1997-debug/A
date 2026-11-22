@@ -1,0 +1,6 @@
+{
+  "name": "Sarah AI",
+  "description": "Custom on-device neural assistant platform with voice, vision, terminal, GitHub and web research, cloud memory sync, and admin operations telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
