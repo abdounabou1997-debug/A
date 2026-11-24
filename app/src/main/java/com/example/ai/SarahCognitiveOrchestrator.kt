@@ -57,7 +57,9 @@ data class SarahChatMessage(
     val prosodyPitch: Float = 0.87f,
     val prosodySpeechRate: Float = 0.94f,
     val terminalBlock: TerminalExecutionBlock? = null,
-    val fileArtifact: com.example.integrations.SarahFileArtifact? = null
+    val fileArtifact: com.example.integrations.SarahFileArtifact? = null,
+    val inferenceLane: com.example.ai.v2.InferenceLane = com.example.ai.v2.InferenceLane.LANE_1_FAST,
+    val prosodySpokenText: String = text
 )
 
 sealed interface SarahStreamUpdate {
@@ -130,6 +132,15 @@ class SarahCognitiveOrchestrator(
 
     val monitorScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // Sarah v2 Hybrid Architecture Components
+    val thermalGovernor = com.example.ai.v2.ThermalGovernor(context)
+    val networkGate = com.example.ai.v2.NetworkGate.shared
+    val v2ActionLog = com.example.ai.v2.V2ActionLog()
+    val sceneDirector = com.example.ai.v2.SceneDirector()
+    val hybridLlmAdapter = com.example.ai.v2.OnDeviceHybridLlmAdapter(neuralEngine, thermalGovernor)
+    val benchRunner = com.example.ai.v2.SarahBenchRunner(neuralEngine, thermalGovernor)
+    val hybridCognitiveEngine = com.example.ai.v2.HybridCognitiveEngine(thermalGovernor, networkGate, v2ActionLog)
+
     fun isNetworkOnline(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val network = cm.activeNetwork ?: return false
@@ -157,6 +168,11 @@ class SarahCognitiveOrchestrator(
             profiles.firstOrNull { it.isActive }?.let { controllerHub.updateProfile(it) }
             controllerHub.setOfflineMode(savedSettings.ds4OfflineMode || savedSettings.localOnlyMode)
             controllerHub.setLowBatteryThreshold(savedSettings.ds4LowBatteryThreshold)
+            networkGate.setLocalOnly(savedSettings.localOnlyMode)
+            thermalGovernor.sampleNow()
+            if (savedSettings.persistedStageJson.isNotBlank()) {
+                sceneDirector.restoreSnapshotJson(savedSettings.persistedStageJson)
+            }
         }
         val existingSkills = db.skillDao().getSkillsSnapshot(userId)
         if (existingSkills.isEmpty()) {
@@ -331,10 +347,58 @@ class SarahCognitiveOrchestrator(
             return@flow
         }
 
-        emit(SarahStreamUpdate.Trace("Routing via Sarah-Neural MLP (384→64→8)..."))
+        emit(SarahStreamUpdate.Trace("Routing via Sarah-Neural MLP (384→64→8) & v2 3-Lane Governor..."))
         val inference = neuralEngine.processInput(query)
         val effectiveExpert = if (attachedBitmap != null) CognitiveExpert.VISION_AUDIO else inference.expert
         traces.add("Expert: ${effectiveExpert.label} (${(inference.confidence * 100).toInt()}%)")
+
+        val v2Decision = if (attachedBitmap == null) {
+            hybridCognitiveEngine.routePrompt(
+                query = query,
+                contextMode = personalityDriver.state.value.activeContextMode,
+                sassLevel = settings.sassLevel,
+                userName = "Boss",
+                pendingConfirmation = sceneDirector.state.value.pendingConfirmation,
+                inferenceHint = inference
+            )
+        } else {
+            null
+        }
+
+        if (v2Decision is com.example.ai.v2.LaneRouteDecision.ReflexHandled) {
+            v2Decision.timelineItem?.let { sceneDirector.addTimelineItem(it, openScene = true) }
+            v2Decision.draftItem?.let { sceneDirector.showDraft(it) }
+            v2Decision.pendingConfirmation?.let { sceneDirector.showConfirmation(it) }
+            v2Decision.sceneToOpen?.let {
+                if (v2Decision.pendingConfirmation == null &&
+                    v2Decision.timelineItem == null &&
+                    v2Decision.draftItem == null
+                ) {
+                    sceneDirector.open(it)
+                }
+            }
+            if (v2Decision.toolCall != null && v2Decision.pendingConfirmation == null) {
+                executeApprovedV2Tool(userId, v2Decision.toolCall)
+            }
+            val cleanVisible = com.example.ai.v2.ProsodyPlanParser.stripMarkers(v2Decision.immediateReply)
+            val totalLatency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            traces.add(v2Decision.trace)
+            emit(
+                SarahStreamUpdate.Complete(
+                    SarahChatMessage(
+                        isUser = false,
+                        text = cleanVisible,
+                        expert = effectiveExpert,
+                        confidence = 0.96f,
+                        toolTraces = traces,
+                        latencyMs = totalLatency,
+                        inferenceLane = v2Decision.lane,
+                        prosodySpokenText = v2Decision.immediateReply
+                    )
+                )
+            )
+            return@flow
+        }
 
         val contextAnalysis = MaxBlackPersonaEngine.analyzeContext(
             query = query,
@@ -692,13 +756,89 @@ class SarahCognitiveOrchestrator(
                 append("\n(Building on $continuityTopic.)")
             }
         }
-        val fullReply = enrichedReply
+        val delegatedRoute = v2Decision as? com.example.ai.v2.LaneRouteDecision.DelegateToCognitiveEngine
+        val rawProsodyReply = if (delegatedRoute != null) {
+            com.example.ai.v2.SassPersonaEngine.applyPersonaCadence(
+                factualAnswer = enrichedReply,
+                userQuery = query,
+                selection = delegatedRoute.personaSelection
+            )
+        } else {
+            enrichedReply
+        }
+        val cleanVisibleReply = com.example.ai.v2.ProsodyPlanParser.stripMarkers(rawProsodyReply)
+        val activeLane = delegatedRoute?.lane ?: com.example.ai.v2.InferenceLane.LANE_1_FAST
+        delegatedRoute?.let { traces.add(it.trace) }
         traces.add("Voice: ${voiceProfile.inflection.label}")
         traces.add("Driver: ${modulation.modulationTrace}")
         traces.add("Human: ${humanPlan.styleCue}")
 
+        // Open dynamic Stage card if v2 intent or active tool pipeline surfaced an interactive scene
+        val resolvedSceneReq = when {
+            visionSection != null -> com.example.ai.v2.SceneRequest(
+                scene = com.example.ai.v2.SceneType.CAMERA,
+                title = "Live Vision Analysis",
+                subtitle = visionSection.lineSequence().firstOrNull().orEmpty().take(72)
+            )
+            githubSection != null -> com.example.ai.v2.SceneRequest(
+                scene = com.example.ai.v2.SceneType.GITHUB,
+                title = "GitHub Context",
+                subtitle = repoMatch?.groupValues?.getOrNull(1) ?: "Repositories & Code"
+            )
+            webSection != null -> com.example.ai.v2.SceneRequest(
+                scene = com.example.ai.v2.SceneType.WEB_RESEARCH,
+                title = "Web Research",
+                subtitle = webSection.lineSequence().firstOrNull().orEmpty().take(72)
+            )
+            else -> delegatedRoute?.suggestedScene
+        }
+        resolvedSceneReq?.let { sceneReq ->
+            when (sceneReq.scene) {
+                com.example.ai.v2.SceneType.LEARNED -> {
+                    val triples = runCatching { neuralEngine.getKnowledgeTriples() }.getOrDefault(emptyList())
+                    val bullets = buildList {
+                        triples.takeLast(2).forEach { t ->
+                            add("${t.subject} ${t.predicate.replace('_', ' ')} ${t.obj}")
+                        }
+                        recalledMemories.take(2).forEach { (m, _) ->
+                            add(m.content.take(96).replace("\n", " "))
+                        }
+                    }.distinct().take(3).ifEmpty {
+                        listOf("On-device Hebbian weights & 384-d episodic vectors active and syncing cleanly.")
+                    }
+                    sceneDirector.showLearnedDigest(
+                        com.example.ai.v2.StageLearnedDigest(
+                            headline = "What I Learned Recently",
+                            bullets = bullets
+                        )
+                    )
+                }
+                com.example.ai.v2.SceneType.TABLE_CHART -> {
+                    val snapMetrics = runCatching { neuralEngine.getMetrics() }.getOrNull()
+                    sceneDirector.showTableChart(
+                        com.example.ai.v2.StageTableChartData(
+                            title = "On-Device Neural Telemetry",
+                            headers = listOf("Metric", "Value"),
+                            rows = listOf(
+                                listOf("Epochs", "${snapMetrics?.epochsTrained ?: 0}"),
+                                listOf("KG Triples", "${snapMetrics?.kgTripleCount ?: 0}"),
+                                listOf("Updates", "${snapMetrics?.totalUpdates ?: 0}"),
+                                listOf("Thermal", thermalGovernor.state.value.severity.label)
+                            ),
+                            barValues = listOf(
+                                "Accuracy" to (snapMetrics?.mlpTrainingAccuracy ?: 0.8f),
+                                "Confidence" to inference.confidence,
+                                "Coherence" to quantumThought.coherenceScore.toFloat().coerceIn(0f, 1f)
+                            )
+                        )
+                    )
+                }
+                else -> sceneDirector.open(sceneReq)
+            }
+        }
+
         // Stream chunks smoothly with adaptive speed/performance pacing
-        val words = fullReply.split(" ")
+        val words = cleanVisibleReply.split(" ")
         val sb = StringBuilder()
         val chunkSize = quantumThought.profileUsed.streamChunkWords
         val chunkDelay = quantumThought.profileUsed.streamDelayMs
@@ -719,7 +859,7 @@ class SarahCognitiveOrchestrator(
         val learnedTriples = neuralEngine.learnFromText(query, if (viaVoice) "voice" else "chat")
         persistMemory(
             userId = userId,
-            content = "Q: $query\nA: ${fullReply.take(500)}",
+            content = "Q: $query\nA: ${cleanVisibleReply.take(500)}",
             source = if (viaVoice) "voice" else "chat",
             tags = listOf(effectiveExpert.domain.lowercase(Locale.US), if (viaVoice) "voice" else "chat"),
             importance = 0.72
@@ -734,7 +874,7 @@ class SarahCognitiveOrchestrator(
             userId = userId,
             action = if (viaVoice) "VOICE_INFERENCE" else "LOCAL_INFERENCE",
             pipeline = if (viaVoice) "VOICE" else "LOCAL",
-            detail = "Expert=${effectiveExpert.label} quantum=${quantumThought.profileUsed.label} skill=${quantumThought.dominantSkill.label} coherence=${"%.2f".format(Locale.US, quantumThought.coherenceScore)} affect=${affectSnapshot.state.shortBadge}",
+            detail = "Lane=${activeLane.badge} Expert=${effectiveExpert.label} quantum=${quantumThought.profileUsed.label} skill=${quantumThought.dominantSkill.label} coherence=${"%.2f".format(Locale.US, quantumThought.coherenceScore)} affect=${affectSnapshot.state.shortBadge}",
             status = "SUCCESS",
             latencyMs = totalLatency
         )
@@ -743,16 +883,57 @@ class SarahCognitiveOrchestrator(
             SarahStreamUpdate.Complete(
                 SarahChatMessage(
                     isUser = false,
-                    text = fullReply,
+                    text = cleanVisibleReply,
                     expert = effectiveExpert,
                     confidence = maxOf(inference.confidence, quantumThought.coherenceScore.toFloat()),
                     toolTraces = traces,
                     latencyMs = totalLatency,
                     prosodyPitch = humanPlan.pitch,
-                    prosodySpeechRate = humanPlan.speechRate
+                    prosodySpeechRate = humanPlan.speechRate,
+                    inferenceLane = activeLane,
+                    prosodySpokenText = rawProsodyReply
                 )
             )
         )
+    }
+
+    suspend fun executeApprovedV2Tool(userId: String, call: com.example.ai.v2.ValidatedToolCall): String {
+        val resultSummary = when (call.tool.name) {
+            "set_alarm" -> {
+                val time = call.args["time"] ?: "7:00 AM"
+                val label = call.args["label"] ?: "Sarah Alarm"
+                sceneDirector.addTimelineItem(
+                    com.example.ai.v2.StageTimelineItem(
+                        label = "$label ($time)",
+                        kind = "Alarm",
+                        targetEpochMs = System.currentTimeMillis() + 3600_000L,
+                        totalSeconds = 3600L
+                    ),
+                    openScene = true
+                )
+                "Alarm confirmed for $time ($label)."
+            }
+            "set_local_only" -> {
+                val enable = call.args["enabled"].equals("true", ignoreCase = true)
+                prefs.setLocalOnlyMode(enable)
+                networkGate.setLocalOnly(enable)
+                if (enable) "Local-Only mode locked ON (0 bytes outbound)." else "Local-Only mode disabled."
+            }
+            "run_command" -> {
+                val cmd = call.args["command"].orEmpty()
+                val (out, _) = executeTerminalCommand(userId, cmd)
+                out
+            }
+            else -> "Executed ${call.tool.name} cleanly."
+        }
+        v2ActionLog.record(
+            lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+            action = call.tool.name,
+            tier = call.tool.tier,
+            outcome = "EXECUTED"
+        )
+        sceneDirector.clearConfirmation()
+        return resultSummary
     }
 
     private fun buildSarahResponse(

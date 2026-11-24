@@ -6,6 +6,7 @@ import java.util.Locale
 
 enum class KgNodeKind(val label: String) {
     WEB_ENTITY("Web Entity"),
+    CAMERA_OBJECT("Camera Object"),
     ROOM_MEMORY("Room Memory"),
     HEBBIAN_CONCEPT("Hebbian Node"),
     CONCEPT_ENTITY("Entity")
@@ -14,6 +15,7 @@ enum class KgNodeKind(val label: String) {
 enum class KnowledgeGraphFilter(val label: String) {
     ALL("All"),
     WEB_RESEARCH("Web Research"),
+    CAMERA_VISION("Camera Vision"),
     ROOM_LINKS("Room Links")
 }
 
@@ -25,7 +27,9 @@ data class KgVisualNode(
     val weight: Float,
     val isWebResearch: Boolean,
     val detail: String,
-    val degree: Int = 0
+    val degree: Int = 0,
+    val isCameraVision: Boolean = false,
+    val metadata: Map<String, String> = emptyMap()
 )
 
 data class KgVisualEdge(
@@ -33,13 +37,15 @@ data class KgVisualEdge(
     val targetId: String,
     val relation: String,
     val weight: Float,
-    val isWebResearch: Boolean
+    val isWebResearch: Boolean,
+    val isCameraVision: Boolean = false
 )
 
 data class LinkedKnowledgeGraph(
     val nodes: List<KgVisualNode> = emptyList(),
     val edges: List<KgVisualEdge> = emptyList(),
     val webEntityCount: Int = 0,
+    val cameraObjectCount: Int = 0,
     val linkedRoomMemoryCount: Int = 0,
     val relationshipCount: Int = 0
 )
@@ -47,7 +53,7 @@ data class LinkedKnowledgeGraph(
 /**
  * Links Room database memory records ([MemoryChunkEntity], [HebbianMemoryNodeEntity])
  * with learned [KnowledgeTriple] entities—highlighting relationships and entities
- * acquired from Sarah's web research pipeline.
+ * acquired from Sarah's web research and CameraX on-device object recognition pipelines.
  */
 object RoomKnowledgeGraphLinker {
 
@@ -69,6 +75,16 @@ object RoomKnowledgeGraphLinker {
             t.contains("research")
     }
 
+    fun isCameraVisionSource(source: String, tagsCsv: String = ""): Boolean {
+        val s = source.lowercase(Locale.US)
+        val t = tagsCsv.lowercase(Locale.US)
+        return s.contains("camera") ||
+            s.contains("vision") ||
+            s.contains("object_detection") ||
+            t.contains("camera") ||
+            t.contains("object_detection")
+    }
+
     fun build(
         memories: List<MemoryChunkEntity>,
         hebbianNodes: List<HebbianMemoryNodeEntity>,
@@ -85,19 +101,38 @@ object RoomKnowledgeGraphLinker {
             if (existing == null) {
                 nodeMap[node.id] = node
             } else {
+                val mergedMeta = LinkedHashMap<String, String>(existing.metadata).apply {
+                    putAll(node.metadata)
+                }
+                val mergedKind = when {
+                    existing.kind == KgNodeKind.WEB_ENTITY || node.kind == KgNodeKind.WEB_ENTITY -> KgNodeKind.WEB_ENTITY
+                    existing.kind == KgNodeKind.CAMERA_OBJECT || node.kind == KgNodeKind.CAMERA_OBJECT -> KgNodeKind.CAMERA_OBJECT
+                    else -> existing.kind
+                }
+                val betterDetail = if (node.metadata.size > existing.metadata.size || node.detail.length > existing.detail.length) {
+                    node.detail
+                } else {
+                    existing.detail
+                }
                 nodeMap[node.id] = existing.copy(
                     weight = maxOf(existing.weight, node.weight),
                     isWebResearch = existing.isWebResearch || node.isWebResearch,
-                    kind = if (existing.kind == KgNodeKind.WEB_ENTITY || node.kind == KgNodeKind.WEB_ENTITY) {
-                        KgNodeKind.WEB_ENTITY
-                    } else {
-                        existing.kind
-                    }
+                    isCameraVision = existing.isCameraVision || node.isCameraVision,
+                    kind = mergedKind,
+                    detail = betterDetail,
+                    metadata = mergedMeta
                 )
             }
         }
 
-        fun addEdge(sourceId: String, targetId: String, relation: String, weight: Float, isWeb: Boolean) {
+        fun addEdge(
+            sourceId: String,
+            targetId: String,
+            relation: String,
+            weight: Float,
+            isWeb: Boolean,
+            isCamera: Boolean = false
+        ) {
             if (sourceId == targetId) return
             val key = "$sourceId->$targetId:$relation"
             if (edgeKeys.add(key)) {
@@ -107,7 +142,8 @@ object RoomKnowledgeGraphLinker {
                         targetId = targetId,
                         relation = relation.replace('_', ' '),
                         weight = weight.coerceIn(0.1f, 5f),
-                        isWebResearch = isWeb
+                        isWebResearch = isWeb,
+                        isCameraVision = isCamera
                     )
                 )
             }
@@ -120,9 +156,28 @@ object RoomKnowledgeGraphLinker {
             if (subjClean.isBlank() || objClean.isBlank()) return@forEach
 
             val isWeb = isWebResearchSource(triple.source)
-            val entityKind = if (isWeb) KgNodeKind.WEB_ENTITY else KgNodeKind.CONCEPT_ENTITY
+            val isCam = isCameraVisionSource(triple.source)
+            val entityKind = when {
+                isWeb -> KgNodeKind.WEB_ENTITY
+                isCam -> KgNodeKind.CAMERA_OBJECT
+                else -> KgNodeKind.CONCEPT_ENTITY
+            }
             val subjId = "ent_${normalizeId(subjClean)}"
             val objId = "ent_${normalizeId(objClean)}"
+
+            val metaSummary = if (triple.metadata.isNotEmpty()) {
+                val highlights = listOfNotNull(
+                    triple.metadata["color"]?.let { "Color: $it" },
+                    triple.metadata["region"]?.let { "Region: $it" },
+                    triple.metadata["size_ratio"]?.let { "Size: $it" },
+                    triple.metadata["lighting"]?.let { "Light: $it" },
+                    triple.metadata["confidence"]?.let { "Conf: $it" },
+                    triple.metadata["detector"]?.let { "Model: $it" }
+                )
+                if (highlights.isNotEmpty()) " • ${highlights.joinToString(" | ")}" else ""
+            } else {
+                ""
+            }
 
             addNode(
                 KgVisualNode(
@@ -132,7 +187,9 @@ object RoomKnowledgeGraphLinker {
                     source = triple.source,
                     weight = triple.weight,
                     isWebResearch = isWeb,
-                    detail = "${triple.subject} ${triple.predicate.replace('_', ' ')} ${triple.obj}"
+                    isCameraVision = isCam,
+                    detail = "${triple.subject} ${triple.predicate.replace('_', ' ')} ${triple.obj}$metaSummary",
+                    metadata = triple.metadata
                 )
             )
             addNode(
@@ -143,16 +200,19 @@ object RoomKnowledgeGraphLinker {
                     source = triple.source,
                     weight = triple.weight * 0.92f,
                     isWebResearch = isWeb,
-                    detail = "Linked via '${triple.predicate.replace('_', ' ')}' from ${triple.subject}"
+                    isCameraVision = isCam,
+                    detail = "Linked via '${triple.predicate.replace('_', ' ')}' from ${triple.subject}$metaSummary",
+                    metadata = emptyMap()
                 )
             )
-            addEdge(subjId, objId, triple.predicate, triple.weight, isWeb)
+            addEdge(subjId, objId, triple.predicate, triple.weight, isWeb, isCam)
         }
 
-        // 2. Add Room MemoryChunkEntity nodes & link them to matching entities / extracted web entities
+        // 2. Add Room MemoryChunkEntity nodes & link them to matching entities / extracted entities
         val entityTokenIndex = nodeMap.values.associateWith { extractTokens(it.label) }
         memories.take(24).forEach { mem ->
             val isWeb = isWebResearchSource(mem.source, mem.tagsCsv)
+            val isCam = isCameraVisionSource(mem.source, mem.tagsCsv)
             val memId = "mem_${mem.id}"
             val shortLabel = mem.content.trim()
                 .replace(Regex("\\s+"), " ")
@@ -164,8 +224,9 @@ object RoomKnowledgeGraphLinker {
                     label = shortLabel,
                     kind = KgNodeKind.ROOM_MEMORY,
                     source = mem.source,
-                    weight = if (isWeb) 1.4f else 1.0f,
+                    weight = if (isWeb || isCam) 1.4f else 1.0f,
                     isWebResearch = isWeb,
+                    isCameraVision = isCam,
                     detail = mem.content.trim().take(220)
                 )
             )
@@ -177,12 +238,19 @@ object RoomKnowledgeGraphLinker {
                     addEdge(
                         sourceId = memId,
                         targetId = entityNode.id,
-                        relation = if (isWeb) "web_learned" else "mentions",
-                        weight = if (isWeb) 1.25f else 0.85f,
-                        isWeb = isWeb || entityNode.isWebResearch
+                        relation = when {
+                            isWeb -> "web_learned"
+                            isCam -> "camera_observed"
+                            else -> "mentions"
+                        },
+                        weight = if (isWeb || isCam) 1.25f else 0.85f,
+                        isWeb = isWeb || entityNode.isWebResearch,
+                        isCamera = isCam || entityNode.isCameraVision
                     )
                     if (isWeb && entityNode.kind == KgNodeKind.CONCEPT_ENTITY) {
                         addNode(entityNode.copy(kind = KgNodeKind.WEB_ENTITY, isWebResearch = true))
+                    } else if (isCam && entityNode.kind == KgNodeKind.CONCEPT_ENTITY) {
+                        addNode(entityNode.copy(kind = KgNodeKind.CAMERA_OBJECT, isCameraVision = true))
                     }
                     linkedAny = true
                 }
@@ -207,12 +275,12 @@ object RoomKnowledgeGraphLinker {
                             detail = "Web research entity extracted from Room memory (${mem.source})"
                         )
                     )
-                    addEdge(memId, tagId, "web_entity", 1.1f, true)
+                    addEdge(memId, tagId, "web_entity", 1.1f, isWeb = true)
                 }
             }
         }
 
-        // 3. Link Room HebbianMemoryNodeEntity concepts to matching Room memories & web entities
+        // 3. Link Room HebbianMemoryNodeEntity concepts to matching Room memories & entities
         val existingNodesSnapshot = nodeMap.values.toList()
         hebbianNodes
             .sortedByDescending { it.synapticWeight }
@@ -220,6 +288,7 @@ object RoomKnowledgeGraphLinker {
             .forEach { hebb ->
                 val hebbId = "hebb_${hebb.nodeId}"
                 val isWeb = isWebResearchSource(hebb.source, hebb.domain)
+                val isCam = isCameraVisionSource(hebb.source, hebb.domain)
                 val hebbTokens = extractTokens("${hebb.conceptLabel} ${hebb.domain}")
                 addNode(
                     KgVisualNode(
@@ -229,6 +298,7 @@ object RoomKnowledgeGraphLinker {
                         source = hebb.source,
                         weight = hebb.synapticWeight.coerceAtLeast(0.2f),
                         isWebResearch = isWeb,
+                        isCameraVision = isCam,
                         detail = "Domain: ${hebb.domain} • Weight: ${"%.2f".format(Locale.US, hebb.synapticWeight)} • Firings: ${hebb.firingCount}"
                     )
                 )
@@ -240,7 +310,8 @@ object RoomKnowledgeGraphLinker {
                             targetId = other.id,
                             relation = "synaptic_link",
                             weight = hebb.synapticWeight.coerceAtLeast(0.35f),
-                            isWeb = isWeb || other.isWebResearch
+                            isWeb = isWeb || other.isWebResearch,
+                            isCamera = isCam || other.isCameraVision
                         )
                     }
                 }
@@ -250,6 +321,7 @@ object RoomKnowledgeGraphLinker {
         val filteredEdges = when (filter) {
             KnowledgeGraphFilter.ALL -> edgeList
             KnowledgeGraphFilter.WEB_RESEARCH -> edgeList.filter { it.isWebResearch }
+            KnowledgeGraphFilter.CAMERA_VISION -> edgeList.filter { it.isCameraVision }
             KnowledgeGraphFilter.ROOM_LINKS -> edgeList.filter { e ->
                 e.sourceId.startsWith("mem_") || e.targetId.startsWith("mem_") ||
                     e.sourceId.startsWith("hebb_") || e.targetId.startsWith("hebb_")
@@ -267,6 +339,9 @@ object RoomKnowledgeGraphLinker {
             KnowledgeGraphFilter.WEB_RESEARCH -> nodeMap.values.filter {
                 it.isWebResearch || (degreeMap[it.id] ?: 0) > 0
             }
+            KnowledgeGraphFilter.CAMERA_VISION -> nodeMap.values.filter {
+                it.isCameraVision || (degreeMap[it.id] ?: 0) > 0
+            }
             KnowledgeGraphFilter.ROOM_LINKS -> nodeMap.values.filter {
                 it.kind == KgNodeKind.ROOM_MEMORY ||
                     it.kind == KgNodeKind.HEBBIAN_CONCEPT ||
@@ -277,7 +352,7 @@ object RoomKnowledgeGraphLinker {
         val rankedNodes = candidateNodes
             .map { it.copy(degree = degreeMap[it.id] ?: 0) }
             .sortedWith(
-                compareByDescending<KgVisualNode> { it.isWebResearch }
+                compareByDescending<KgVisualNode> { it.isWebResearch || it.isCameraVision }
                     .thenByDescending { it.degree }
                     .thenByDescending { it.weight }
             )
@@ -287,6 +362,7 @@ object RoomKnowledgeGraphLinker {
         val finalEdges = filteredEdges.filter { it.sourceId in keptIds && it.targetId in keptIds }
 
         val webEntityCount = rankedNodes.count { it.kind == KgNodeKind.WEB_ENTITY }
+        val cameraObjectCount = rankedNodes.count { it.kind == KgNodeKind.CAMERA_OBJECT }
         val linkedRoomCount = rankedNodes.count {
             (it.kind == KgNodeKind.ROOM_MEMORY || it.kind == KgNodeKind.HEBBIAN_CONCEPT) && it.degree > 0
         }
@@ -295,6 +371,7 @@ object RoomKnowledgeGraphLinker {
             nodes = rankedNodes,
             edges = finalEdges,
             webEntityCount = webEntityCount,
+            cameraObjectCount = cameraObjectCount,
             linkedRoomMemoryCount = linkedRoomCount,
             relationshipCount = finalEdges.size
         )

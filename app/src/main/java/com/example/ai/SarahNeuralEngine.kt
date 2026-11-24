@@ -146,6 +146,13 @@ interface SarahNeuralEngine {
     ): SarahHebbianLearner.HebbianTelemetry
 
     suspend fun learnFromText(text: String, source: String): Int
+
+    /** Directly upserts structured [KnowledgeTriple] entries (with descriptive metadata) into the local KnowledgeGraph. */
+    suspend fun recordKnowledgeTriples(
+        triples: List<KnowledgeTriple>,
+        contextSummary: String = "",
+        source: String = "camera_vision"
+    ): Int = 0
     suspend fun getHebbianTelemetry(): SarahHebbianLearner.HebbianTelemetry
     suspend fun getPersistedActivationState(): NeuralActivationStateEntity?
     suspend fun getHebbianMemoryNodes(): List<HebbianMemoryNodeEntity>

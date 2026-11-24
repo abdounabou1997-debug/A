@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +54,7 @@ data class VoiceInteractionState(
     val isAvailable: Boolean = true,
     val isListening: Boolean = false,
     val isProcessing: Boolean = false,
+    val isHandsFree: Boolean = false,
     val rmsDb: Float = 0f,
     val partialTranscript: String = "",
     val finalTranscript: String = "",
@@ -163,6 +166,12 @@ class VoiceInteractionPipeline(
     private var speechClient: SpeechRecognizerClient? = null
     @Volatile
     private var onUtteranceReadyCallback: ((VoiceUtteranceResult) -> Unit)? = null
+    @Volatile
+    private var handsFreeActive: Boolean = false
+    @Volatile
+    private var activeLocale: Locale = Locale.getDefault()
+    @Volatile
+    private var retryJob: Job? = null
 
     internal val recognitionListener: RecognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
@@ -205,6 +214,25 @@ class VoiceInteractionPipeline(
         }
 
         override fun onError(error: Int) {
+            val isRecoverableTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+            if (handsFreeActive && isRecoverableTimeout) {
+                _state.update {
+                    it.copy(
+                        phase = VoicePhase.READY,
+                        isListening = false,
+                        isProcessing = false,
+                        rmsDb = 0f,
+                        lastErrorCode = error,
+                        lastError = null,
+                        statusMessage = "Hands-free listening active — speak anytime..."
+                    )
+                }
+                scheduleHandsFreeRetry(delayMs = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 750L else 420L)
+                return
+            }
+
             val message = mapSpeechError(error)
             _state.update {
                 it.copy(
@@ -329,6 +357,41 @@ class VoiceInteractionPipeline(
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+        }
+    }
+
+    fun setHandsFreeMode(enabled: Boolean) {
+        handsFreeActive = enabled
+        if (!enabled) {
+            retryJob?.cancel()
+            retryJob = null
+        }
+        _state.update { cur ->
+            cur.copy(
+                isHandsFree = enabled,
+                statusMessage = if (enabled && !cur.isListening && !cur.isProcessing) {
+                    "Hands-free voice mode armed — listening..."
+                } else {
+                    cur.statusMessage
+                }
+            )
+        }
+    }
+
+    fun resumeHandsFreeListening(locale: Locale = activeLocale): Boolean {
+        if (!handsFreeActive) return false
+        return startListening(locale = locale, onUtteranceProcessed = onUtteranceReadyCallback)
+    }
+
+    private fun scheduleHandsFreeRetry(delayMs: Long) {
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(delayMs)
+            if (handsFreeActive && !_state.value.isProcessing) {
+                startListening(locale = activeLocale, onUtteranceProcessed = onUtteranceReadyCallback)
+            }
         }
     }
 
@@ -340,7 +403,12 @@ class VoiceInteractionPipeline(
         locale: Locale = Locale.getDefault(),
         onUtteranceProcessed: ((VoiceUtteranceResult) -> Unit)? = null
     ): Boolean {
-        onUtteranceReadyCallback = onUtteranceProcessed
+        activeLocale = locale
+        if (onUtteranceProcessed != null) {
+            onUtteranceReadyCallback = onUtteranceProcessed
+        }
+        retryJob?.cancel()
+        retryJob = null
 
         val hasAudioPermission = ContextCompat.checkSelfPermission(
             appContext,
@@ -405,12 +473,16 @@ class VoiceInteractionPipeline(
     }
 
     fun cancelListening() {
+        retryJob?.cancel()
+        retryJob = null
+        handsFreeActive = false
         runCatching { speechClient?.cancel() }
         _state.update {
             it.copy(
                 phase = if (it.isAvailable) VoicePhase.IDLE else VoicePhase.UNAVAILABLE,
                 isListening = false,
                 isProcessing = false,
+                isHandsFree = false,
                 rmsDb = 0f,
                 statusMessage = "Tap Speak to start voice recognition..."
             )

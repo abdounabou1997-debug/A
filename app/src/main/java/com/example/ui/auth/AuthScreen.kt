@@ -1,6 +1,7 @@
 package com.example.ui.auth
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -14,12 +15,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,9 +40,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,12 +62,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -72,13 +85,19 @@ import com.example.ui.components.warmAmbientBackground
 import com.example.ui.theme.AmberSecondary
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.CoralPrimary
+import com.example.ui.theme.CyanTertiary
 import com.example.ui.theme.GraphiteBorder
 import com.example.ui.theme.SlateSurface
 
+/**
+ * Futuristic First-Gate Neural Portal Sign-In screen.
+ * Guest mode is intentionally removed: all sessions authenticate via Google Sign-In
+ * (`CredentialManager`), then transition directly into Sarah's unified interactive interface.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
-    onContinueOffline: (() -> Unit)? = null
+    onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -87,7 +106,7 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val pulseTransition = rememberInfiniteTransition(label = "auth_avatar_pulse")
+    val pulseTransition = rememberInfiniteTransition(label = "auth_neural_portal")
     val haloScale by pulseTransition.animateFloat(
         initialValue = 0.96f,
         targetValue = 1.04f,
@@ -96,6 +115,22 @@ fun AuthScreen(
             repeatMode = RepeatMode.Reverse
         ),
         label = "halo_scale"
+    )
+    val outerOrbitDeg by pulseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16000, easing = LinearEasing)
+        ),
+        label = "outer_orbit_deg"
+    )
+    val innerOrbitDeg by pulseTransition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 11000, easing = LinearEasing)
+        ),
+        label = "inner_orbit_deg"
     )
 
     val buttonInteraction = remember { MutableInteractionSource() }
@@ -119,23 +154,85 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .warmAmbientBackground(topGlowColor = CoralPrimary, secondaryGlowColor = AmberSecondary)
+            .warmAmbientBackground(topGlowColor = CoralPrimary, secondaryGlowColor = CyanTertiary)
             .safeDrawingPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 480.dp)
+                .widthIn(max = 500.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            // Version Telemetry Pill
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = CarbonSurface.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, CyanTertiary.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("sarah_v2_portal_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = CyanTertiary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "SARAH V2 • HYBRID COGNITIVE OS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = CyanTertiary
+                    )
+                }
+            }
+
+            // Holographic Orbital Core
+            Box(
+                modifier = Modifier.size(204.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val outerRadius = size.minDimension * 0.47f
+                    val innerRadius = size.minDimension * 0.39f
+
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            listOf(
+                                CoralPrimary.copy(alpha = 0.78f),
+                                CyanTertiary.copy(alpha = 0.52f),
+                                Color.Transparent,
+                                AmberSecondary.copy(alpha = 0.68f)
+                            )
+                        ),
+                        startAngle = outerOrbitDeg,
+                        sweepAngle = 250f,
+                        useCenter = false,
+                        topLeft = Offset(center.x - outerRadius, center.y - outerRadius),
+                        size = Size(outerRadius * 2f, outerRadius * 2f),
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = CyanTertiary.copy(alpha = 0.42f),
+                        startAngle = innerOrbitDeg,
+                        sweepAngle = 190f,
+                        useCenter = false,
+                        topLeft = Offset(center.x - innerRadius, center.y - innerRadius),
+                        size = Size(innerRadius * 2f, innerRadius * 2f),
+                        style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+
                 SarahNeuralOrb(
                     isActive = isLoading,
-                    size = 164.dp,
+                    size = 152.dp,
                     modifier = Modifier.graphicsLayer {
                         scaleX = haloScale
                         scaleY = haloScale
@@ -144,8 +241,11 @@ fun AuthScreen(
                 Surface(
                     shape = CircleShape,
                     color = CarbonSurface,
-                    border = BorderStroke(2.dp, CoralPrimary.copy(alpha = 0.72f)),
-                    modifier = Modifier.size(124.dp)
+                    border = BorderStroke(
+                        2.dp,
+                        Brush.linearGradient(listOf(CoralPrimary, CyanTertiary))
+                    ),
+                    modifier = Modifier.size(116.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_sarah_avatar),
@@ -158,6 +258,7 @@ fun AuthScreen(
                 }
             }
 
+            // Title & Futuristic Vision Copy
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "SARAH AI",
@@ -166,46 +267,70 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Warm, Personal On-Device Intelligence",
+                    text = "One Living Stage. Zero Friction.",
                     style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Runs locally with a self-learning neural engine, voice & vision awareness, and encrypted workspace sync.",
+                    text = "A 3-lane hybrid mind with adaptive scene projection, human prosody voice synthesis, live camera memory, and thermal-governed local intelligence.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
             }
 
+            // Futuristic Capabilities Matrix
             Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = CarbonSurface.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, GraphiteBorder),
-                tonalElevation = 2.dp,
+                shape = RoundedCornerShape(24.dp),
+                color = CarbonSurface.copy(alpha = 0.90f),
+                border = BorderStroke(
+                    1.dp,
+                    Brush.linearGradient(
+                        listOf(
+                            CoralPrimary.copy(alpha = 0.45f),
+                            GraphiteBorder,
+                            CyanTertiary.copy(alpha = 0.45f)
+                        )
+                    )
+                ),
+                tonalElevation = 3.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    FeatureRow(
+                    PortalCapabilityRow(
                         icon = Icons.Rounded.Memory,
-                        title = "Local Neural Core",
-                        subtitle = "Fast 384-d inference, Hebbian memory & Room persistence"
+                        accent = CoralPrimary,
+                        title = "3-Lane Reflex + Deep Mind",
+                        subtitle = "Instant <300ms reflex routing, structured GBNF tools & thermal safety"
                     )
-                    FeatureRow(
-                        icon = Icons.Rounded.Terminal,
-                        title = "Voice, Vision & Terminal",
-                        subtitle = "Natural speech, live camera context & direct diagnostics"
+                    PortalCapabilityRow(
+                        icon = Icons.Rounded.Sensors,
+                        accent = CyanTertiary,
+                        title = "Dynamic Interactive Stage",
+                        subtitle = "Timers, drafts, code, web research, vision & live diagnostics appear on demand"
                     )
-                    FeatureRow(
+                    PortalCapabilityRow(
                         icon = Icons.Rounded.Lock,
-                        title = "Private & Synced",
-                        subtitle = "Encrypted keystore tokens & cloud sync per account"
+                        accent = AmberSecondary,
+                        title = "Account Vault & NetworkGate",
+                        subtitle = "Encrypted Google identity vault with optional 0-byte Local-Only lock inside"
                     )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TelemetryChip("L0 Reflex")
+                        TelemetryChip("SceneDirector x17")
+                        TelemetryChip("Prosody Voice")
+                        TelemetryChip("AES-256-GCM")
+                    }
                 }
             }
 
@@ -259,7 +384,7 @@ fun AuthScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(58.dp)
                     .minimumInteractiveComponentSize()
                     .graphicsLayer {
                         scaleX = buttonScale
@@ -274,7 +399,7 @@ fun AuthScreen(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text("Authenticating...", fontWeight = FontWeight.SemiBold)
+                    Text("Initializing Neural Session...", fontWeight = FontWeight.SemiBold)
                 } else {
                     Text(
                         text = "Sign in with Google",
@@ -284,28 +409,8 @@ fun AuthScreen(
                 }
             }
 
-            if (onContinueOffline != null) {
-                androidx.compose.material3.OutlinedButton(
-                    onClick = onContinueOffline,
-                    enabled = !isLoading,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, GraphiteBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .minimumInteractiveComponentSize()
-                        .testTag("continue_offline_local_button")
-                ) {
-                    Text(
-                        text = "Continue Locally (No Sign-In)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
             Text(
-                text = "Sign in with Google for cloud sync & Admin access, or continue locally on-device with zero cloud access.",
+                text = "Verified Google sign-in unlocks your private Sarah workspace. Toggle Local-Only mode anytime from your avatar to cut network traffic to 0 bytes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -315,8 +420,9 @@ fun AuthScreen(
 }
 
 @Composable
-private fun FeatureRow(
+private fun PortalCapabilityRow(
     icon: ImageVector,
+    accent: Color,
     title: String,
     subtitle: String
 ) {
@@ -327,15 +433,15 @@ private fun FeatureRow(
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = SlateSurface,
-            border = BorderStroke(1.dp, CoralPrimary.copy(alpha = 0.25f)),
-            modifier = Modifier.size(42.dp)
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+            modifier = Modifier.size(44.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = CoralPrimary,
-                    modifier = Modifier.size(20.dp)
+                    tint = accent,
+                    modifier = Modifier.size(21.dp)
                 )
             }
         }
@@ -343,6 +449,7 @@ private fun FeatureRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
@@ -351,5 +458,21 @@ private fun FeatureRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+@Composable
+private fun TelemetryChip(label: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = SlateSurface.copy(alpha = 0.9f),
+        border = BorderStroke(1.dp, GraphiteBorder)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }

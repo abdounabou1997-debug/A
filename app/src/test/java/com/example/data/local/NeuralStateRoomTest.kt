@@ -172,7 +172,12 @@ class NeuralStateRoomTest {
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, SarahDatabase::class.java, dbName)
-            .addMigrations(SarahDatabase.MIGRATION_1_2, SarahDatabase.MIGRATION_2_3)
+            .addMigrations(
+                SarahDatabase.MIGRATION_1_2,
+                SarahDatabase.MIGRATION_2_3,
+                SarahDatabase.MIGRATION_3_4,
+                SarahDatabase.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -245,7 +250,12 @@ class NeuralStateRoomTest {
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
         val migratedDb = Room.databaseBuilder(context, SarahDatabase::class.java, dbName)
-            .addMigrations(SarahDatabase.MIGRATION_1_2, SarahDatabase.MIGRATION_2_3)
+            .addMigrations(
+                SarahDatabase.MIGRATION_1_2,
+                SarahDatabase.MIGRATION_2_3,
+                SarahDatabase.MIGRATION_3_4,
+                SarahDatabase.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
 

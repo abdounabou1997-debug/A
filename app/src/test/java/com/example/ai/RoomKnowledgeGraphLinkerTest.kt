@@ -88,4 +88,48 @@ class RoomKnowledgeGraphLinkerTest {
         })
         assertEquals(roomOnly.edges.size, roomOnly.relationshipCount)
     }
+
+    @Test
+    fun build_linksCameraVisionObjectsAndSurfacesDescriptiveMetadata() {
+        val memories = listOf(
+            MemoryChunkEntity(
+                id = "m_cam_1",
+                userId = "u1",
+                content = "Camera surroundings (Tech Desk Workspace): Desk Lamp [Lighting • Warm Amber]",
+                source = "camera_vision",
+                tagsCsv = "camera,vision,object_detection",
+                vectorCsv = "0.2,0.5",
+                syncedToCloud = false
+            )
+        )
+        val triples = listOf(
+            KnowledgeTriple(
+                subject = "desk lamp",
+                predicate = "is_a",
+                obj = "Lighting in Tech Desk Workspace",
+                weight = 0.92f,
+                source = "camera_vision",
+                metadata = mapOf(
+                    "color" to "Warm Amber",
+                    "region" to "Top-Right",
+                    "confidence" to "92%",
+                    "detector" to "ML Kit On-Device"
+                )
+            )
+        )
+
+        val camGraph = RoomKnowledgeGraphLinker.build(
+            memories = memories,
+            hebbianNodes = emptyList(),
+            triples = triples,
+            filter = KnowledgeGraphFilter.CAMERA_VISION
+        )
+
+        assertTrue(camGraph.cameraObjectCount >= 1)
+        val lampNode = camGraph.nodes.firstOrNull { it.label == "desk lamp" }
+        assertTrue(lampNode != null)
+        assertEquals(KgNodeKind.CAMERA_OBJECT, lampNode!!.kind)
+        assertEquals("Warm Amber", lampNode.metadata["color"])
+        assertTrue(camGraph.edges.any { it.isCameraVision && it.relation == "camera observed" })
+    }
 }

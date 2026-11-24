@@ -5,6 +5,8 @@ import android.util.Base64
 import com.example.ai.KnowledgeTriple
 import com.example.ai.SarahModelInstaller
 import com.example.ai.SarahWeightStorage
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import com.example.data.cloud.CloudHebbianNodeDoc
 import com.example.data.cloud.CloudWeightMatrixDoc
 import com.example.data.cloud.SarahCloudSyncGateway
@@ -151,6 +153,19 @@ class DataSyncManager(
         userId: String,
         strategy: ConflictResolutionStrategy = defaultStrategy
     ): SyncSummary = syncMutex.withLock {
+        if (!NetworkGate.shared.checkAllowed(NetworkFeature.FIRESTORE)) {
+            val blockedSummary = SyncSummary(
+                strategy = strategy,
+                errors = listOf("Cloud sync blocked: Local-Only Privacy Mode is active (0 bytes sent).")
+            )
+            _lastSyncReport.value = blockedSummary
+            _syncProgress.value = SyncProgressState(
+                stage = SyncStage.IDLE,
+                progress = 0f,
+                statusDetail = "Local-Only Privacy Mode active (0 bytes transmitted)"
+            )
+            return@withLock blockedSummary
+        }
         _isSyncing.value = true
         val errors = mutableListOf<String>()
         var memPushed = 0
@@ -294,6 +309,12 @@ class DataSyncManager(
             errors = errors
         )
         _lastSyncReport.value = summary
+        if (summary.totalSyncedCount > 0) {
+            NetworkGate.shared.recordBytesSent(
+                NetworkFeature.FIRESTORE,
+                (summary.totalSyncedCount * 640L).coerceAtLeast(256L)
+            )
+        }
         _syncProgress.value = SyncProgressState(
             stage = if (errors.isEmpty()) SyncStage.COMPLETED else SyncStage.ERROR,
             progress = 1f,

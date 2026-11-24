@@ -84,8 +84,12 @@ class KnowledgeGraphAutoExporter(private val context: Context) {
                         put("source", node.source)
                         put("weight", node.weight.toDouble())
                         put("isWebResearch", node.isWebResearch)
+                        put("isCameraVision", node.isCameraVision)
                         put("degree", node.degree)
                         put("detail", node.detail)
+                        if (node.metadata.isNotEmpty()) {
+                            put("metadata", JSONObject(node.metadata))
+                        }
                     }
                 )
             }
@@ -100,6 +104,7 @@ class KnowledgeGraphAutoExporter(private val context: Context) {
                         put("relation", edge.relation)
                         put("weight", edge.weight.toDouble())
                         put("isWebResearch", edge.isWebResearch)
+                        put("isCameraVision", edge.isCameraVision)
                     }
                 )
             }
@@ -114,6 +119,12 @@ class KnowledgeGraphAutoExporter(private val context: Context) {
                         put("object", t.obj)
                         put("source", t.source)
                         put("weight", t.weight.toDouble())
+                        if (t.updatedAtMs > 0L) {
+                            put("updatedAtMs", t.updatedAtMs)
+                        }
+                        if (t.metadata.isNotEmpty()) {
+                            put("metadata", JSONObject(t.metadata))
+                        }
                     }
                 )
             }
@@ -141,6 +152,7 @@ class KnowledgeGraphAutoExporter(private val context: Context) {
                     put("tripleCount", triples.size)
                     put("linkedRoomMemoryCount", graph.linkedRoomMemoryCount)
                     put("webEntityCount", graph.webEntityCount)
+                    put("cameraObjectCount", graph.cameraObjectCount)
                 }
             )
             put("nodes", nodesArray)

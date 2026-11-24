@@ -3,6 +3,8 @@ package com.example.integrations
 import com.example.ai.CognitiveExpert
 import com.example.ai.ModelWorkspaceMetrics
 import com.example.ai.SarahNeuralEngine
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -59,6 +61,9 @@ class WebResearchTool(
     suspend fun fetchUrl(url: String, queryHint: String? = null): Result<ParsedWebDocument> =
         withContext(Dispatchers.IO) {
             runCatching {
+                check(NetworkGate.shared.checkAllowed(NetworkFeature.WEB)) {
+                    "Web Research blocked: Local-Only Privacy Mode is active (0 bytes sent)."
+                }
                 val start = System.currentTimeMillis()
                 val normalizedUrl = normalizeWebUrl(url)
                 val request = Request.Builder()
@@ -66,6 +71,7 @@ class WebResearchTool(
                     .header("User-Agent", USER_AGENT)
                     .header("Accept", "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5")
                     .build()
+                NetworkGate.shared.recordBytesSent(NetworkFeature.WEB, normalizedUrl.length.toLong() + 180L)
 
                 httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
@@ -91,6 +97,9 @@ class WebResearchTool(
     suspend fun searchLiveKnowledge(query: String): Result<ParsedWebDocument> =
         withContext(Dispatchers.IO) {
             runCatching {
+                check(NetworkGate.shared.checkAllowed(NetworkFeature.WEB)) {
+                    "Web Research blocked: Local-Only Privacy Mode is active (0 bytes sent)."
+                }
                 val start = System.currentTimeMillis()
                 val cleanQuery = query.trim()
                 require(cleanQuery.isNotBlank()) { "Search query must not be blank." }
@@ -102,6 +111,7 @@ class WebResearchTool(
                     .url(wikiSearchUrl)
                     .header("User-Agent", USER_AGENT)
                     .build()
+                NetworkGate.shared.recordBytesSent(NetworkFeature.WEB, wikiSearchUrl.length.toLong() + 160L)
 
                 val bodyChunks = mutableListOf<String>()
                 val relatedHeadings = mutableListOf<String>()

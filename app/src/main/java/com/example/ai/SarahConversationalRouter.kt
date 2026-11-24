@@ -13,6 +13,8 @@ sealed class SarahConversationalAction {
     data object OpenTerminal : SarahConversationalAction()
     data object OpenCamera : SarahConversationalAction()
     data object OpenVoice : SarahConversationalAction()
+    data object StopHandsFreeVoice : SarahConversationalAction()
+    data class SetVoiceAutoSpeak(val enabled: Boolean) : SarahConversationalAction()
     data object OpenController : SarahConversationalAction()
     data object OpenAdmin : SarahConversationalAction()
     data class SwitchContextMode(val mode: PersonalityContextMode) : SarahConversationalAction()
@@ -156,10 +158,38 @@ object SarahConversationalRouter {
             return SarahConversationalAction.OpenCamera
         }
 
-        // 8. Voice Mode
+        // 8. Hands-Free Voice Mode & Speech Control
+        if (
+            lower.contains("stop listening") ||
+            lower.contains("exit voice") ||
+            lower.contains("close voice") ||
+            lower.contains("end voice") ||
+            lower.contains("stop hands free") ||
+            lower.contains("stop hands-free")
+        ) {
+            return SarahConversationalAction.StopHandsFreeVoice
+        }
+        if (
+            lower.contains("mute voice") ||
+            lower.contains("be quiet") ||
+            lower.contains("stop talking") ||
+            lower.contains("turn off voice")
+        ) {
+            return SarahConversationalAction.SetVoiceAutoSpeak(enabled = false)
+        }
+        if (
+            lower.contains("unmute voice") ||
+            lower.contains("speak out loud") ||
+            lower.contains("turn on voice") ||
+            lower.contains("enable voice replies")
+        ) {
+            return SarahConversationalAction.SetVoiceAutoSpeak(enabled = true)
+        }
         if (
             lower.contains("open voice") ||
             lower.contains("voice mode") ||
+            lower.contains("hands free") ||
+            lower.contains("hands-free") ||
             lower.contains("listen to me") ||
             lower.contains("talk to me")
         ) {

@@ -664,6 +664,121 @@ open class SarahNeuralEngineV1(
         return@withLock extracted
     }
 
+    override suspend fun recordKnowledgeTriples(
+        triples: List<KnowledgeTriple>,
+        contextSummary: String,
+        source: String
+    ): Int = mutex.withLock {
+        if (triples.isEmpty()) return@withLock 0
+        val startMs = System.currentTimeMillis()
+        ensureLoadedLocked()
+        var ingested = 0
+        val nowMs = System.currentTimeMillis()
+
+        triples.forEach { rawTriple ->
+            val subj = rawTriple.subject.trim().lowercase(Locale.US).take(120)
+            val pred = rawTriple.predicate.trim().lowercase(Locale.US).take(60)
+            val obj = rawTriple.obj.trim().take(320)
+            if (subj.isBlank() || pred.isBlank() || obj.isBlank()) return@forEach
+
+            val tripleSource = rawTriple.source.trim().ifBlank { source }.take(60)
+            val cleanWeight = rawTriple.weight.coerceIn(0.10f, 5.0f)
+            val timestamp = if (rawTriple.updatedAtMs > 0L) rawTriple.updatedAtMs else nowMs
+            val existingIdx = kg.triples.indexOfFirst {
+                it.subject.equals(subj, ignoreCase = true) &&
+                    it.predicate.equals(pred, ignoreCase = true) &&
+                    it.obj.equals(obj, ignoreCase = true)
+            }
+            if (existingIdx >= 0) {
+                val existing = kg.triples[existingIdx]
+                val mergedMeta = LinkedHashMap<String, String>(existing.metadata).apply {
+                    putAll(rawTriple.metadata)
+                }
+                val newWeight = maxOf(existing.weight, cleanWeight)
+                val changed = mergedMeta != existing.metadata || newWeight > existing.weight + 0.02f || timestamp > existing.updatedAtMs + 5_000L
+                kg.triples[existingIdx] = existing.copy(
+                    weight = newWeight,
+                    source = tripleSource,
+                    metadata = mergedMeta,
+                    updatedAtMs = timestamp
+                )
+                if (changed) ingested++
+            } else {
+                if (kg.triples.size >= 450) {
+                    val evictIdx = kg.triples.indexOfFirst { it.source != "core" && it.source != "seed" }
+                        .takeIf { it >= 0 } ?: 0
+                    kg.triples.removeAt(evictIdx)
+                }
+                kg.triples.add(
+                    KnowledgeTriple(
+                        subject = subj,
+                        predicate = pred,
+                        obj = obj,
+                        weight = cleanWeight,
+                        source = tripleSource,
+                        metadata = rawTriple.metadata,
+                        updatedAtMs = timestamp
+                    )
+                )
+                ingested++
+            }
+        }
+
+        val semanticText = contextSummary.ifBlank {
+            triples.take(6).joinToString(". ") { "${it.subject} ${it.predicate.replace('_', ' ')} ${it.obj}" }
+        }
+        val vec384 = encode(semanticText)
+        val vec64 = compressTo64(vec384)
+        hebbian = hebbianLearner.applyOjaConsolidation(hebbian, vec64)
+        val hebbConcepts = hebbianLearner.activateLatentConcepts(hebbian, vec64)
+
+        installer.writeHebbianMatrices(hebbian)
+        installer.writeKnowledgeGraph(kg)
+        val hebbTelemetry = hebbianLearner.inspectTelemetry(hebbian)
+        config = config.copy(
+            hebbianUpdates = hebbTelemetry.stepsTotal,
+            synapticFrobeniusNorm = hebbTelemetry.latentFrobeniusNorm,
+            lastUpdatedMs = nowMs
+        )
+        installer.writeConfig(config)
+
+        neuralRepository?.let { repo ->
+            repo.saveHebbianMatrices(hebbian, config)
+            val domain = if (source.contains("camera") || source.contains("vision")) "Multimodal" else "Knowledge"
+            val concept = triples.firstOrNull()?.let { "${it.subject} (${it.predicate})" }
+                ?: tokenizeWords(semanticText).take(4).joinToString(" ").ifBlank { source }
+            repo.recordHebbianNode(
+                conceptLabel = concept.take(64),
+                domain = domain,
+                source = source,
+                vector64 = hebbConcepts,
+                activationEnergy = computeEnergy(hebbConcepts),
+                rewardDelta = 0.45f + (ingested * 0.08f)
+            )
+        }
+
+        val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        recordPower(
+            category = NeuralWorkloadCategory.HEBBIAN,
+            durationMs = durationMs,
+            ops = 1 + ingested,
+            intensity = 0.90f
+        )
+        neuralLogStream.emit(
+            type = SynapticEventType.HEBBIAN_OJA,
+            expertLabel = source.uppercase(Locale.US),
+            conceptLabel = triples.firstOrNull()?.subject ?: source,
+            activeNeurons = hebbConcepts.count { it > 0.05f },
+            totalNeurons = hebbian.latentDim,
+            confidence = (0.72f + ingested * 0.05f).coerceAtMost(0.99f),
+            synapticEnergy = computeEnergy(hebbConcepts),
+            deltaMetric = hebbTelemetry.latentFrobeniusNorm,
+            latencyMs = durationMs,
+            detail = "Recorded +$ingested metadata KG triple(s) from $source"
+        )
+        return@withLock ingested
+    }
+
     override suspend fun updateWeightsBatch(
         memories: List<MemoryChunkEntity>,
         extraSamples: List<Pair<String, CognitiveExpert>>,
@@ -889,18 +1004,25 @@ open class SarahNeuralEngineV1(
             if (existingIdx >= 0) {
                 val cur = kg.triples[existingIdx]
                 val maxWeight = maxOf(cur.weight, incoming.weight).coerceIn(0.05f, 5.0f)
-                if (maxWeight > cur.weight + 0.005f) {
-                    kg.triples[existingIdx] = cur.copy(weight = maxWeight)
+                val mergedMeta = if (incoming.metadata.isNotEmpty()) cur.metadata + incoming.metadata else cur.metadata
+                if (maxWeight > cur.weight + 0.005f || mergedMeta != cur.metadata) {
+                    kg.triples[existingIdx] = cur.copy(
+                        weight = maxWeight,
+                        metadata = mergedMeta,
+                        updatedAtMs = maxOf(cur.updatedAtMs, incoming.updatedAtMs)
+                    )
                     mergedCount++
                 }
-            } else if (kg.triples.size < 400) {
+            } else if (kg.triples.size < 450) {
                 kg.triples.add(
                     KnowledgeTriple(
                         subject = subj.take(120),
                         predicate = pred.take(60),
                         obj = obj.take(320),
                         weight = incoming.weight.coerceIn(0.05f, 5.0f),
-                        source = incoming.source.take(60).ifBlank { "cloud_sync" }
+                        source = incoming.source.take(60).ifBlank { "cloud_sync" },
+                        metadata = incoming.metadata,
+                        updatedAtMs = incoming.updatedAtMs
                     )
                 )
                 mergedCount++

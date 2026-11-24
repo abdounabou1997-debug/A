@@ -125,51 +125,36 @@ enum class SarahSkillOverlay(
 fun AppNavigation() {
     val auth = remember { Firebase.auth }
     var currentUser by remember { mutableStateOf<FirebaseUser?>(auth.currentUser) }
-    var offlineLocalSession by remember { mutableStateOf(false) }
 
     DisposableEffect(auth) {
         val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
             currentUser = firebaseAuth.currentUser
-            if (firebaseAuth.currentUser != null) {
-                offlineLocalSession = false
-            }
         }
         auth.addAuthStateListener(listener)
         onDispose { auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
-    val sessionKey = when {
-        user != null -> user.uid
-        offlineLocalSession -> "local_offline_session"
-        else -> null
-    }
     AnimatedContent(
-        targetState = sessionKey,
+        targetState = user?.uid,
         transitionSpec = {
             fadeIn(tween(260, easing = FastOutSlowInEasing)) togetherWith
                 fadeOut(tween(180))
         },
         label = "auth_root_transition"
-    ) { activeKey ->
-        if (activeKey == null) {
+    ) { activeUid ->
+        if (activeUid == null || user == null) {
             AuthScreen(
                 onAuthSuccess = {
-                    offlineLocalSession = false
                     currentUser = auth.currentUser
-                },
-                onContinueOffline = {
-                    offlineLocalSession = true
                 }
             )
         } else {
-            key(activeKey) {
+            key(activeUid) {
                 MainSarahWorkspace(
-                    currentUserId = user?.uid ?: "local_offline_user",
-                    userEmail = user?.email,
-                    userDisplayName = user?.displayName,
-                    isOfflineLocalOnly = user == null,
-                    onExitOfflineToSignIn = { offlineLocalSession = false }
+                    currentUserId = activeUid,
+                    userEmail = user.email,
+                    userDisplayName = user.displayName
                 )
             }
         }
@@ -180,9 +165,7 @@ fun AppNavigation() {
 private fun MainSarahWorkspace(
     currentUserId: String,
     userEmail: String?,
-    userDisplayName: String? = null,
-    isOfflineLocalOnly: Boolean = false,
-    onExitOfflineToSignIn: () -> Unit = {}
+    userDisplayName: String? = null
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -220,14 +203,10 @@ private fun MainSarahWorkspace(
         }
     )
 
-    LaunchedEffect(currentUserId, isOfflineLocalOnly) {
+    LaunchedEffect(currentUserId) {
         SarahEvolutionWorker.schedulePeriodic(appContext)
         WeightPruningService.schedulePeriodic(appContext)
-        if (isOfflineLocalOnly) {
-            viewModel.setLocalOnlyMode(true)
-        } else {
-            FirestoreBackupWorker.schedulePeriodic(appContext)
-        }
+        FirestoreBackupWorker.schedulePeriodic(appContext)
     }
 
     val modelMetrics by viewModel.modelMetrics.collectAsStateWithLifecycle()
@@ -282,6 +261,13 @@ private fun MainSarahWorkspace(
     val isCreatingSnapshot by viewModel.isCreatingSnapshot.collectAsStateWithLifecycle()
     val quantumDiagnostics by viewModel.quantumDiagnostics.collectAsStateWithLifecycle()
     val workspaceFiles by viewModel.workspaceFiles.collectAsStateWithLifecycle()
+    val sceneDirectorState by viewModel.sceneDirectorState.collectAsStateWithLifecycle()
+    val thermalState by viewModel.thermalState.collectAsStateWithLifecycle()
+    val networkGateState by viewModel.networkGateState.collectAsStateWithLifecycle()
+    val v2ActionLog by viewModel.v2ActionLog.collectAsStateWithLifecycle()
+    val benchReport by viewModel.benchReport.collectAsStateWithLifecycle()
+    val isRunningBench by viewModel.isRunningBench.collectAsStateWithLifecycle()
+    val predictiveSuggestions by viewModel.predictiveSuggestions.collectAsStateWithLifecycle()
 
     LaunchedEffect(hebbianNodes.size) {
         viewModel.refreshQuantumDiagnostics()
@@ -292,6 +278,7 @@ private fun MainSarahWorkspace(
     var memoryInitialTab by remember { mutableIntStateOf(0) }
     var cameraTriggerCount by remember { mutableIntStateOf(0) }
     var voiceTriggerCount by remember { mutableIntStateOf(0) }
+    var voiceStopTriggerCount by remember { mutableIntStateOf(0) }
     var filePickerTriggerCount by remember { mutableIntStateOf(0) }
     var fileManagerTriggerCount by remember { mutableIntStateOf(0) }
     var livePromptSignal by remember { mutableStateOf("") }
@@ -379,6 +366,10 @@ private fun MainSarahWorkspace(
         BackHandler {
             activeOverlay = null
         }
+    } else if (sceneDirectorState.isStageVisible) {
+        BackHandler {
+            viewModel.sceneDirector.goBack()
+        }
     }
 
     val unreadNoticesCount = remember(learningNotices) {
@@ -449,10 +440,44 @@ private fun MainSarahWorkspace(
                                 userDisplayName = if (isOwnerAdmin) AdminAccessPolicy.OWNER_NAME else userDisplayName,
                                 externalCameraTrigger = cameraTriggerCount,
                                 externalVoiceTrigger = voiceTriggerCount,
+                                externalVoiceStopTrigger = voiceStopTriggerCount,
                                 externalFilePickerTrigger = filePickerTriggerCount,
                                 externalFileManagerTrigger = fileManagerTriggerCount,
                                 workspaceFiles = workspaceFiles,
                                 onPromptTextChanged = { livePromptSignal = it },
+                                userEmail = userEmail,
+                                stageState = sceneDirectorState,
+                                thermalState = thermalState,
+                                networkGateState = networkGateState,
+                                v2ActionLog = v2ActionLog,
+                                benchReport = benchReport,
+                                isRunningBench = isRunningBench,
+                                onStageUiEvent = { evt -> viewModel.sceneDirector.sendUiEvent(evt) },
+                                onLaunchStageSkill = { sceneType ->
+                                    when (sceneType) {
+                                        com.example.ai.v2.SceneType.CAMERA -> cameraTriggerCount += 1
+                                        else -> {
+                                            if (sceneDirectorState.current.scene == sceneType) {
+                                                viewModel.sceneDirector.toggleExpanded()
+                                            } else {
+                                                viewModel.openStageScene(sceneType, sceneType.label)
+                                            }
+                                        }
+                                    }
+                                },
+                                onSignOut = {
+                                    GoogleSignInHelper.signOut(credentialManager, scope)
+                                },
+                                onClearActionLog = viewModel::clearV2ActionLog,
+                                terminalHistory = terminalHistory,
+                                memories = memories,
+                                knowledgeTriples = knowledgeTriples,
+                                githubState = githubState,
+                                webState = webState,
+                                storageState = storageState,
+                                latencyHistoryMs = telemetry.latencyHistoryMs,
+                                predictiveSuggestions = predictiveSuggestions,
+                                onPredictiveSuggestionClick = viewModel::executePredictiveSuggestion,
                                 onOpenOwnerAdmin = {
                                     if (isOwnerAdmin) {
                                         activeOverlay = SarahSkillOverlay.ADMIN_OPS
@@ -472,6 +497,22 @@ private fun MainSarahWorkspace(
                                 onRefreshSandboxFiles = { viewModel.refreshWorkspaceFiles() },
                                 onSendMessage = { text, bmp, viaVoice, onDone ->
                                     livePromptSignal = text
+                                    val lowerTrim = text.trim().lowercase(java.util.Locale.US)
+                                    if (bmp == null && (lowerTrim == "full screen" || lowerTrim == "expand stage" || lowerTrim == "fullscreen")) {
+                                        if (sceneDirectorState.isStageVisible) {
+                                            viewModel.sceneDirector.toggleExpanded(true)
+                                        } else {
+                                            viewModel.openStageScene(com.example.ai.v2.SceneType.DIAGNOSTICS, "Hardware & Diagnostics")
+                                            viewModel.sceneDirector.toggleExpanded(true)
+                                        }
+                                        return@SarahHubScreen
+                                    }
+                                    if (bmp == null && (lowerTrim == "go back" || lowerTrim == "close stage")) {
+                                        if (sceneDirectorState.isStageVisible) {
+                                            viewModel.sceneDirector.goBack()
+                                            return@SarahHubScreen
+                                        }
+                                    }
                                     val action = if (bmp == null) SarahConversationalRouter.detectAction(text) else null
                                     when (action) {
                                         is SarahConversationalAction.OpenAdmin -> {
@@ -487,23 +528,30 @@ private fun MainSarahWorkspace(
                                             }
                                         }
                                         is SarahConversationalAction.OpenMemory -> {
-                                            val reply = "Opening your Memory, Knowledge Graph & D3 growth view right now."
-                                            viewModel.recordConversationalExchange(text, reply, listOf("Memory", "D3 Growth"))
+                                            val reply = "Projecting your Memory, Knowledge Graph & Learning Map onto the Stage."
+                                            viewModel.recordConversationalExchange(text, reply, listOf("Memory", "KG Stage"))
                                             onDone?.invoke(reply)
                                             memoryInitialTab = action.initialTab
-                                            activeOverlay = SarahSkillOverlay.MEMORY
+                                            viewModel.openStageScene(com.example.ai.v2.SceneType.MEMORY_MAP, "Memory & Knowledge Graph")
                                         }
                                         is SarahConversationalAction.OpenWorkspace -> {
-                                            val reply = "Opening your GitHub, Web Research & Storage workspace."
-                                            viewModel.recordConversationalExchange(text, reply, listOf("Workspace"))
+                                            val targetScene = when {
+                                                lowerTrim.contains("web") || lowerTrim.contains("search") || lowerTrim.contains("research") ->
+                                                    com.example.ai.v2.SceneType.WEB_RESEARCH
+                                                lowerTrim.contains("file") || lowerTrim.contains("storage") || lowerTrim.contains("folder") ->
+                                                    com.example.ai.v2.SceneType.FILES
+                                                else -> com.example.ai.v2.SceneType.GITHUB
+                                            }
+                                            val reply = "Projecting ${targetScene.label} natively onto your interactive Stage."
+                                            viewModel.recordConversationalExchange(text, reply, listOf("Stage", targetScene.label))
                                             onDone?.invoke(reply)
-                                            activeOverlay = SarahSkillOverlay.WORKSPACE
+                                            viewModel.openStageScene(targetScene, targetScene.label)
                                         }
                                         is SarahConversationalAction.OpenTerminal -> {
-                                            val reply = "Opening the interactive Neural Terminal console."
-                                            viewModel.recordConversationalExchange(text, reply, listOf("Terminal"))
+                                            val reply = "Sandboxed Terminal Stage is live right here."
+                                            viewModel.recordConversationalExchange(text, reply, listOf("Terminal Stage"))
                                             onDone?.invoke(reply)
-                                            activeOverlay = SarahSkillOverlay.TERMINAL
+                                            viewModel.openStageScene(com.example.ai.v2.SceneType.TERMINAL, "Sandboxed Terminal")
                                         }
                                         is SarahConversationalAction.OpenCamera -> {
                                             val reply = "Opening Camera Vision so I can see what's around you."
@@ -512,10 +560,30 @@ private fun MainSarahWorkspace(
                                             cameraTriggerCount += 1
                                         }
                                         is SarahConversationalAction.OpenVoice -> {
-                                            val reply = "I'm listening — launching live Voice Mode now."
-                                            viewModel.recordConversationalExchange(text, reply, listOf("Voice Waveform"))
+                                            val reply = "Hands-free voice mode is live. Talk to me."
+                                            viewModel.recordConversationalExchange(text, reply, listOf("Voice Waveform", "Hands-Free"))
                                             onDone?.invoke(reply)
                                             voiceTriggerCount += 1
+                                        }
+                                        is SarahConversationalAction.StopHandsFreeVoice -> {
+                                            val reply = "Alright, shutting down hands-free mic. Tap the orb whenever you miss me."
+                                            viewModel.recordConversationalExchange(text, reply, listOf("Voice Off"))
+                                            onDone?.invoke(reply)
+                                            voiceStopTriggerCount += 1
+                                        }
+                                        is SarahConversationalAction.SetVoiceAutoSpeak -> {
+                                            viewModel.toggleCapability(voiceAutoSpeak = action.enabled)
+                                            val reply = if (action.enabled) {
+                                                "Vocal replies are back on — good choice, silence was getting boring."
+                                            } else {
+                                                "Got it, keeping my voice muted for now."
+                                            }
+                                            viewModel.recordConversationalExchange(
+                                                text,
+                                                reply,
+                                                listOf(if (action.enabled) "Voice ON" else "Voice Muted")
+                                            )
+                                            if (action.enabled) onDone?.invoke(reply)
                                         }
                                         is SarahConversationalAction.OpenController -> {
                                             viewModel.refreshControllerHardware()
@@ -622,11 +690,7 @@ private fun MainSarahWorkspace(
                                             }
                                         }
                                         is SarahConversationalAction.SignOut -> {
-                                            if (isOfflineLocalOnly) {
-                                                onExitOfflineToSignIn()
-                                            } else {
-                                                GoogleSignInHelper.signOut(credentialManager, scope)
-                                            }
+                                            GoogleSignInHelper.signOut(credentialManager, scope)
                                         }
                                         null -> {
                                             viewModel.sendMessage(text, bmp, viaVoice, onDone)
@@ -638,9 +702,8 @@ private fun MainSarahWorkspace(
                                     viewModel.toggleCapability(voiceAutoSpeak = enabled)
                                 },
                                 onOpenNotices = {
-                                    memoryInitialTab = 3
                                     viewModel.markLearningNoticesRead()
-                                    activeOverlay = SarahSkillOverlay.MEMORY
+                                    viewModel.openStageScene(com.example.ai.v2.SceneType.LEARNED, "What I Learned")
                                 },
                                 sensorAffect = sensorAffect,
                                 lexiconSnapshot = lexiconSnapshot,

@@ -7,7 +7,6 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,18 +27,23 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,35 +56,51 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,15 +115,22 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.ai.CameraVisionPipeline
 import com.example.ai.CognitiveExpert
-import com.example.ai.DynamicVoicePersonalityEngine
+import com.example.ai.KnowledgeTriple
 import com.example.ai.LexiconLearningSnapshot
 import com.example.ai.LiveVisionState
+import com.example.ai.MaxBlackSpeechSnapshot
+import com.example.ai.MaxBlackVoiceSynthesizer
 import com.example.ai.ModelWorkspaceMetrics
 import com.example.ai.PersonalityDriverSnapshot
 import com.example.ai.SarahChatMessage
@@ -113,14 +140,30 @@ import com.example.ai.VoiceInteractionPipeline
 import com.example.ai.VoiceInteractionState
 import com.example.ai.VoicePersonalityProfile
 import com.example.ai.VoicePhase
+import com.example.ai.v2.ActionLogEntry
+import com.example.ai.v2.BenchReport
+import com.example.ai.v2.NetworkGateSnapshot
+import com.example.ai.v2.PredictiveActionSuggestion
+import com.example.ai.v2.ProsodyPlanParser
+import com.example.ai.v2.SceneDirectorState
+import com.example.ai.v2.SceneType
+import com.example.ai.v2.ThermalGovernanceState
+import com.example.ai.v2.ThermalSeverity
+import com.example.ai.v2.UiEvent
 import com.example.core.security.SarahSettingsState
+import com.example.data.local.MemoryChunkEntity
+import com.example.data.local.TerminalHistoryEntity
 import com.example.integrations.SarahFileArtifact
+import com.example.ui.GitHubBrowserState
+import com.example.ui.StorageWorkspaceState
+import com.example.ui.WebWorkspaceState
 import com.example.ui.components.CameraVisionOverlayDialog
 import com.example.ui.components.ChatSandboxedTerminalDrawer
 import com.example.ui.components.ChatTerminalOutputBlock
 import com.example.ui.components.SandboxFileManagerDialog
 import com.example.ui.components.SarahFileArtifactCard
 import com.example.ui.components.SarahHaptics
+import com.example.ui.components.SarahStageHost
 import com.example.ui.components.SarahUhdAmbientBackdrop
 import com.example.ui.components.SarahUhdLivingOrb
 import com.example.ui.components.SarahVoiceWaveformCanvas
@@ -129,6 +172,8 @@ import com.example.ui.components.VoiceListeningEdgePulseOverlay
 import com.example.ui.components.VoiceListeningStatusBanner
 import com.example.ui.components.VoicePulseHalo
 import com.example.ui.components.WarmActionChip
+import com.example.ui.theme.AmberSecondary
+import com.example.ui.theme.CyanTertiary
 import com.example.ui.theme.EmeraldHealthy
 import com.example.ui.theme.SarahAtmosphere
 import com.example.ui.theme.SarahAtmospherePresets
@@ -163,6 +208,7 @@ fun SarahHubScreen(
     userDisplayName: String? = null,
     externalCameraTrigger: Int = 0,
     externalVoiceTrigger: Int = 0,
+    externalVoiceStopTrigger: Int = 0,
     externalFilePickerTrigger: Int = 0,
     externalFileManagerTrigger: Int = 0,
     workspaceFiles: List<SarahFileArtifact> = emptyList(),
@@ -181,7 +227,27 @@ fun SarahHubScreen(
     onDeleteSandboxFile: (SarahFileArtifact) -> Unit = {},
     onRefreshSandboxFiles: () -> Unit = {},
     controllerConnected: Boolean = false,
-    onOpenControllerHub: () -> Unit = {}
+    onOpenControllerHub: () -> Unit = {},
+    userEmail: String? = null,
+    stageState: SceneDirectorState = SceneDirectorState(),
+    thermalState: ThermalGovernanceState = ThermalGovernanceState(),
+    networkGateState: NetworkGateSnapshot = NetworkGateSnapshot(),
+    v2ActionLog: List<ActionLogEntry> = emptyList(),
+    benchReport: BenchReport? = null,
+    isRunningBench: Boolean = false,
+    onStageUiEvent: (UiEvent) -> Unit = {},
+    onLaunchStageSkill: (SceneType) -> Unit = {},
+    onSignOut: () -> Unit = {},
+    onClearActionLog: () -> Unit = {},
+    terminalHistory: List<TerminalHistoryEntity> = emptyList(),
+    memories: List<MemoryChunkEntity> = emptyList(),
+    knowledgeTriples: List<KnowledgeTriple> = emptyList(),
+    githubState: GitHubBrowserState = GitHubBrowserState(),
+    webState: WebWorkspaceState = WebWorkspaceState(),
+    storageState: StorageWorkspaceState = StorageWorkspaceState(),
+    latencyHistoryMs: List<Float> = emptyList(),
+    predictiveSuggestions: List<PredictiveActionSuggestion> = emptyList(),
+    onPredictiveSuggestionClick: (PredictiveActionSuggestion) -> Unit = {}
 ) {
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
@@ -190,6 +256,8 @@ fun SarahHubScreen(
     var showCameraModal by remember { mutableStateOf(false) }
     var showSandboxTerminalDrawer by remember { mutableStateOf(false) }
     var showSandboxFileManager by remember { mutableStateOf(false) }
+    var showEscapeHatchSheet by remember { mutableStateOf(false) }
+    var handsFreeVoiceEnabled by remember { mutableStateOf(true) }
     var permissionNotice by remember { mutableStateOf<String?>(null) }
     var pendingExportArtifact by remember { mutableStateOf<SarahFileArtifact?>(null) }
 
@@ -200,24 +268,12 @@ fun SarahHubScreen(
         }
     }
 
-    // Android TextToSpeech with dynamic mood/atmosphere tonality bias
-    var ttsReady by remember { mutableStateOf(false) }
-    val tts = remember(context) {
-        var engine: TextToSpeech? = null
-        engine = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                engine?.language = Locale.US
-                engine?.setPitch(0.87f)
-                engine?.setSpeechRate(0.94f)
-                ttsReady = true
-            }
-        }
-        engine
-    }
-    DisposableEffect(tts) {
+    // Clear human-like Max Black voice synthesis with US-English female voice selection & utterance tracking
+    val voiceSynthesizer = remember(context) { MaxBlackVoiceSynthesizer(context.applicationContext) }
+    val speechSnapshot by voiceSynthesizer.snapshot.collectAsState()
+    DisposableEffect(voiceSynthesizer) {
         onDispose {
-            tts.stop()
-            tts.shutdown()
+            voiceSynthesizer.shutdown()
         }
     }
 
@@ -225,15 +281,18 @@ fun SarahHubScreen(
         raw: String,
         pitch: Float = voicePersonalityProfile.pitch,
         speechRate: Float = voicePersonalityProfile.speechRate,
-        profile: VoicePersonalityProfile = voicePersonalityProfile
-    ) {
-        if (!ttsReady) return
-        val clean = DynamicVoicePersonalityEngine.shapeSpeechUtterance(raw, profile)
-        if (clean.isBlank()) return
-        val biasScale = if (profile.isTerminalFormal) 0.2f else 0.35f
-        tts.setPitch((pitch + atmosphere.ttsPitchBias * biasScale).coerceIn(0.72f, 1.15f))
-        tts.setSpeechRate((speechRate + atmosphere.ttsRateBias * biasScale).coerceIn(0.75f, 1.20f))
-        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "sarah_${System.currentTimeMillis()}")
+        profile: VoicePersonalityProfile = voicePersonalityProfile,
+        onCompleted: (() -> Unit)? = null
+    ): Boolean {
+        return voiceSynthesizer.speak(
+            rawText = raw,
+            pitch = pitch,
+            speechRate = speechRate,
+            profile = profile,
+            ttsPitchBias = atmosphere.ttsPitchBias,
+            ttsRateBias = atmosphere.ttsRateBias,
+            onCompleted = onCompleted
+        )
     }
 
     // Zero-permission Photo Picker
@@ -280,8 +339,12 @@ fun SarahHubScreen(
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) showVoiceModal = true
-        else permissionNotice = "Microphone permission is needed for Voice Mode."
+        if (granted) {
+            handsFreeVoiceEnabled = true
+            showVoiceModal = true
+        } else {
+            permissionNotice = "Microphone permission is needed for hands-free voice commands."
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -333,10 +396,18 @@ fun SarahHubScreen(
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (granted) {
                 SarahHaptics.confirmListeningStarted(view, context)
+                handsFreeVoiceEnabled = true
                 showVoiceModal = true
             } else {
                 audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
+        }
+    }
+
+    LaunchedEffect(externalVoiceStopTrigger) {
+        if (externalVoiceStopTrigger > 0) {
+            voiceInteractionPipeline?.cancelListening()
+            showVoiceModal = false
         }
     }
 
@@ -361,21 +432,31 @@ fun SarahHubScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    VoicePulseHalo(
-                        isListening = isActivelyListening,
-                        rmsDb = voiceState.rmsDb,
-                        haloSize = 44.dp
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { showEscapeHatchSheet = true }
+                            .minimumInteractiveComponentSize()
+                            .testTag("sarah_escape_hatch_trigger"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        SarahUhdLivingOrb(
-                            atmosphere = atmosphere,
+                        VoicePulseHalo(
                             isListening = isActivelyListening,
-                            isGenerating = isGenerating,
-                            voiceRmsDb = voiceState.rmsDb,
-                            size = 38.dp,
-                            interactive = false
-                        )
+                            rmsDb = voiceState.rmsDb,
+                            haloSize = 44.dp
+                        ) {
+                            SarahUhdLivingOrb(
+                                atmosphere = atmosphere,
+                                isListening = isActivelyListening,
+                                isGenerating = isGenerating,
+                                voiceRmsDb = voiceState.rmsDb,
+                                size = 38.dp,
+                                interactive = false
+                            )
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -423,6 +504,9 @@ fun SarahHubScreen(
                                 )
                             }
                         }
+                        if (networkGateState.localOnlyEnabled) {
+                            StatusPill(label = "0B LOCAL", color = EmeraldHealthy)
+                        }
                     }
                 }
 
@@ -443,7 +527,37 @@ fun SarahHubScreen(
                     }
                     IconButton(
                         onClick = {
-                            if (settings.voiceAutoSpeak) tts.stop()
+                            if (stageState.isStageVisible) {
+                                onStageUiEvent(UiEvent.CloseStage)
+                            } else {
+                                onStageUiEvent(UiEvent.OpenScene(SceneType.MEMORY_MAP, title = "Cognitive Workspace"))
+                            }
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("stage_dock_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Hub,
+                            contentDescription = if (stageState.isStageVisible) "Hide Interactive Stage" else "Open Interactive Stage",
+                            tint = if (stageState.isStageVisible) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = { showEscapeHatchSheet = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("sarah_escape_hatch_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Session controls & diagnostics",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (settings.voiceAutoSpeak) voiceSynthesizer.stop()
                             onToggleVoiceAutoSpeak(!settings.voiceAutoSpeak)
                         },
                         modifier = Modifier.minimumInteractiveComponentSize()
@@ -496,142 +610,237 @@ fun SarahHubScreen(
                 }
             }
 
-            // Minimal Conversation Stream
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            // Adaptive Interactive Workspace: Live Stage + Conversational Stream
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                if (messages.size <= 2 && !isGenerating) {
-                    item(key = "welcoming_hero") {
-                        val firstName = userDisplayName?.trim()?.substringBefore(" ")?.takeIf { it.isNotBlank() }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 14.dp)
-                                .testTag("sarah_welcome_hero"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            SarahUhdLivingOrb(
+                val useSplitStage = maxWidth >= 680.dp && stageState.isStageVisible && !stageState.isExpanded
+
+                val stageElement: @Composable (Modifier) -> Unit = { stageMod ->
+                    SarahStageHost(
+                        stageState = stageState,
+                        thermalState = thermalState,
+                        networkGate = networkGateState,
+                        settings = settings,
+                        benchReport = benchReport,
+                        isRunningBench = isRunningBench,
+                        atmosphere = atmosphere,
+                        onUiEvent = onStageUiEvent,
+                        onLaunchSkillSurface = onLaunchStageSkill,
+                        onShareText = onShareMessage,
+                        terminalHistory = terminalHistory,
+                        memories = memories,
+                        knowledgeTriples = knowledgeTriples,
+                        modelMetrics = modelMetrics,
+                        githubState = githubState,
+                        webState = webState,
+                        storageState = storageState,
+                        workspaceFiles = workspaceFiles,
+                        liveVisionState = liveVisionState,
+                        latencyHistoryMs = latencyHistoryMs,
+                        v2ActionLog = v2ActionLog,
+                        onOpenFilePicker = { anyFilePickerLauncher.launch(arrayOf("*/*")) },
+                        onShareFileArtifact = onShareFileArtifact,
+                        onLaunchCameraOverlay = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                            if (granted) showCameraModal = true else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        modifier = stageMod
+                    )
+                }
+
+                val conversationElement: @Composable (Modifier) -> Unit = { streamMod ->
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = streamMod
+                    ) {
+                        if (messages.size <= 2 && !isGenerating) {
+                            item(key = "welcoming_hero") {
+                                val firstName = userDisplayName?.trim()?.substringBefore(" ")?.takeIf { it.isNotBlank() }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 14.dp)
+                                        .testTag("sarah_welcome_hero"),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    SarahUhdLivingOrb(
+                                        atmosphere = atmosphere,
+                                        isListening = isActivelyListening,
+                                        isGenerating = isGenerating,
+                                        voiceRmsDb = voiceState.rmsDb,
+                                        size = 136.dp,
+                                        interactive = true,
+                                        onTapOrb = {
+                                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) {
+                                                SarahHaptics.confirmListeningStarted(view, context)
+                                                showVoiceModal = true
+                                            } else {
+                                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("sarah_uhd_living_orb")
+                                    )
+                                    Text(
+                                        text = if (firstName != null) "Hey $firstName" else "Hi, I'm Sarah",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = "Ask anything, touch the orb to speak, summon the Stage, or drop any file.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+
+                        items(messages, key = { it.id }) { msg ->
+                            MinimalMessageBubble(
+                                message = msg,
                                 atmosphere = atmosphere,
-                                isListening = isActivelyListening,
-                                isGenerating = isGenerating,
-                                voiceRmsDb = voiceState.rmsDb,
-                                size = 136.dp,
-                                interactive = true,
-                                onTapOrb = {
-                                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) {
-                                        SarahHaptics.confirmListeningStarted(view, context)
-                                        showVoiceModal = true
+                                onSpeak = {
+                                    val msgProfile = if (msg.terminalBlock != null || msg.expert == CognitiveExpert.SYSTEM_TERMINAL) {
+                                        voicePersonalityProfile.copy(
+                                            inflection = VoiceInflectionStyle.FORMAL_PRECISION,
+                                            pitch = msg.prosodyPitch,
+                                            speechRate = msg.prosodySpeechRate,
+                                            isTerminalFormal = true
+                                        )
                                     } else {
-                                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        voicePersonalityProfile.copy(
+                                            pitch = msg.prosodyPitch,
+                                            speechRate = msg.prosodySpeechRate
+                                        )
                                     }
+                                    speakOut(msg.prosodySpokenText, msg.prosodyPitch, msg.prosodySpeechRate, msgProfile)
                                 },
-                                modifier = Modifier.testTag("sarah_uhd_living_orb")
+                                onShare = { onShareMessage(ProsodyPlanParser.stripMarkers(msg.text)) },
+                                onRerunCommand = { cmd -> onSendMessage(cmd, null, false, null) },
+                                onShareFile = onShareFileArtifact,
+                                onCopyFile = onCopyFileArtifact,
+                                onExportFile = { artifact ->
+                                    pendingExportArtifact = artifact
+                                    exportFileLauncher.launch(artifact.fileName)
+                                },
+                                onQuickEditFile = { artifact ->
+                                    inputText = "Modify ${artifact.fileName}: "
+                                    onPromptTextChanged(inputText)
+                                },
+                                modifier = Modifier.animateItem()
                             )
-                            Text(
-                                text = if (firstName != null) "Hey $firstName" else "Hi, I'm Sarah",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = "Ask anything, touch the orb to speak, or drop any file.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
+                        }
+
+                        if (isGenerating) {
+                            item(key = "streaming_bubble") {
+                                Surface(
+                                    shape = RoundedCornerShape(atmosphere.bubbleCornerDp.dp),
+                                    color = atmosphere.surface.copy(alpha = 0.86f),
+                                    border = BorderStroke(1.dp, atmosphere.accentPrimary.copy(alpha = 0.40f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            SarahUhdLivingOrb(
+                                                atmosphere = atmosphere,
+                                                isGenerating = true,
+                                                size = 28.dp,
+                                                interactive = false
+                                            )
+                                            Text(
+                                                text = "Thinking…",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = atmosphere.accentPrimary
+                                            )
+                                        }
+                                        if (streamingText.isNotBlank()) {
+                                            Text(
+                                                text = ProsodyPlanParser.stripMarkers(streamingText),
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
-                items(messages, key = { it.id }) { msg ->
-                    MinimalMessageBubble(
-                        message = msg,
-                        atmosphere = atmosphere,
-                        onSpeak = {
-                            val msgProfile = if (msg.terminalBlock != null || msg.expert == CognitiveExpert.SYSTEM_TERMINAL) {
-                                voicePersonalityProfile.copy(
-                                    inflection = VoiceInflectionStyle.FORMAL_PRECISION,
-                                    pitch = msg.prosodyPitch,
-                                    speechRate = msg.prosodySpeechRate,
-                                    isTerminalFormal = true
-                                )
-                            } else {
-                                voicePersonalityProfile.copy(
-                                    pitch = msg.prosodyPitch,
-                                    speechRate = msg.prosodySpeechRate
-                                )
-                            }
-                            speakOut(msg.text, msg.prosodyPitch, msg.prosodySpeechRate, msgProfile)
-                        },
-                        onShare = { onShareMessage(msg.text) },
-                        onRerunCommand = { cmd -> onSendMessage(cmd, null, false, null) },
-                        onShareFile = onShareFileArtifact,
-                        onCopyFile = onCopyFileArtifact,
-                        onExportFile = { artifact ->
-                            pendingExportArtifact = artifact
-                            exportFileLauncher.launch(artifact.fileName)
-                        },
-                        onQuickEditFile = { artifact ->
-                            inputText = "Modify ${artifact.fileName}: "
-                            onPromptTextChanged(inputText)
-                        },
-                        modifier = Modifier.animateItem()
-                    )
-                }
-
-                if (isGenerating) {
-                    item(key = "streaming_bubble") {
-                        Surface(
-                            shape = RoundedCornerShape(atmosphere.bubbleCornerDp.dp),
-                            color = atmosphere.surface.copy(alpha = 0.86f),
-                            border = BorderStroke(1.dp, atmosphere.accentPrimary.copy(alpha = 0.40f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateItem()
+                if (useSplitStage) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        stageElement(
+                            Modifier
+                                .weight(0.46f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp)
+                        )
+                        conversationElement(
+                            Modifier
+                                .weight(0.54f)
+                                .fillMaxHeight()
+                        )
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        AnimatedVisibility(
+                            visible = stageState.isStageVisible,
+                            enter = fadeIn(tween(220)) + expandVertically(),
+                            exit = fadeOut(tween(180)) + shrinkVertically()
                         ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    SarahUhdLivingOrb(
-                                        atmosphere = atmosphere,
-                                        isGenerating = true,
-                                        size = 28.dp,
-                                        interactive = false
+                            stageElement(
+                                Modifier
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    .then(
+                                        if (stageState.isExpanded) {
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 520.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        } else {
+                                            Modifier.fillMaxWidth()
+                                        }
                                     )
-                                    Text(
-                                        text = "Thinking…",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = atmosphere.accentPrimary
-                                    )
-                                }
-                                if (streamingText.isNotBlank()) {
-                                    Text(
-                                        text = streamingText,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
+                            )
+                        }
+                        if (!stageState.isExpanded) {
+                            conversationElement(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }
             }
 
-            // Minimal quick-start suggestions (only when conversation is fresh)
+            // Minimal quick-start suggestions (only when conversation is fresh and stage isn't expanded)
             AnimatedVisibility(
-                visible = messages.size <= 2 && !isGenerating,
+                visible = messages.size <= 2 && !isGenerating && !stageState.isExpanded,
                 enter = fadeIn(tween(220)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
                 exit = fadeOut(tween(160)) + shrinkVertically()
             ) {
@@ -643,9 +852,10 @@ fun SarahHubScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     listOf(
-                        "Generate a PDF summary",
-                        "Read a file",
-                        "Let's brainstorm"
+                        "Set a 5 min timer",
+                        "Hardware diagnostics",
+                        "What have you learned?",
+                        "Generate a PDF summary"
                     ).forEach { prompt ->
                         WarmActionChip(
                             label = prompt,
@@ -708,6 +918,136 @@ fun SarahHubScreen(
                         IconButton(onClick = { attachedBitmap = null }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Remove image")
                         }
+                    }
+                }
+            }
+
+            // Predictive Cognitive Horizon Strip — genuine contextual next-step actions
+            AnimatedVisibility(
+                visible = predictiveSuggestions.isNotEmpty() && messages.size > 2 && !isGenerating && !stageState.isExpanded,
+                enter = fadeIn(tween(200)) + expandVertically(),
+                exit = fadeOut(tween(140)) + shrinkVertically()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("predictive_horizon_strip"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    predictiveSuggestions.forEach { suggestion ->
+                        Surface(
+                            onClick = { onPredictiveSuggestionClick(suggestion) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = atmosphere.accentPrimary.copy(alpha = 0.13f),
+                            border = BorderStroke(1.dp, atmosphere.accentPrimary.copy(alpha = 0.40f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("horizon_chip_${suggestion.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = atmosphere.accentPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = suggestion.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = suggestion.rationale,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyanTertiary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline Acoustic Barge-In Bar — live spoken caption & 1-tap voice interrupt
+            AnimatedVisibility(
+                visible = speechSnapshot.isSpeaking && !showVoiceModal,
+                enter = fadeIn(tween(180)) + expandVertically(),
+                exit = fadeOut(tween(140)) + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = atmosphere.surfaceElevated.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, atmosphere.accentPrimary.copy(alpha = 0.50f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("inline_voice_barge_in_bar")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = atmosphere.accentPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = speechSnapshot.activeVoiceLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atmosphere.accentPrimary,
+                                    maxLines = 1
+                                )
+                                if (speechSnapshot.currentUtterancePreview.isNotBlank()) {
+                                    Text(
+                                        text = speechSnapshot.currentUtterancePreview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { voiceSynthesizer.stop() },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("inline_voice_barge_in_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = "Stop speaking",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Interrupt")
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { speechSnapshot.progressFraction.coerceIn(0f, 1f) },
+                            color = atmosphere.accentPrimary,
+                            trackColor = atmosphere.border.copy(alpha = 0.35f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        )
                     }
                 }
             }
@@ -969,14 +1309,34 @@ fun SarahHubScreen(
             atmosphere = atmosphere,
             voiceState = voiceState,
             voicePersonalityProfile = voicePersonalityProfile,
+            speechSnapshot = speechSnapshot,
+            handsFreeEnabled = handsFreeVoiceEnabled,
+            onToggleHandsFree = { enabled ->
+                handsFreeVoiceEnabled = enabled
+                voiceInteractionPipeline?.setHandsFreeMode(enabled)
+            },
             voiceInteractionPipeline = voiceInteractionPipeline,
             isGenerating = isGenerating,
             streamingText = streamingText,
-            onDismiss = { showVoiceModal = false },
+            onInterruptSpeech = {
+                voiceSynthesizer.stop()
+            },
+            onDismiss = {
+                voiceSynthesizer.stop()
+                showVoiceModal = false
+            },
             onTranscriptReady = { spoken ->
                 onPromptTextChanged(spoken)
                 onSendMessage(spoken, null, true) { reply ->
-                    speakOut(reply)
+                    val shouldContinueHandsFree = showVoiceModal && handsFreeVoiceEnabled
+                    val spoke = speakOut(reply) {
+                        if (showVoiceModal && handsFreeVoiceEnabled) {
+                            voiceInteractionPipeline?.resumeHandsFreeListening()
+                        }
+                    }
+                    if (!spoke && shouldContinueHandsFree) {
+                        voiceInteractionPipeline?.resumeHandsFreeListening()
+                    }
                 }
             }
         )
@@ -1021,6 +1381,269 @@ fun SarahHubScreen(
             onDeleteFile = onDeleteSandboxFile,
             onDismiss = { showSandboxFileManager = false }
         )
+    }
+
+    if (showEscapeHatchSheet) {
+        SarahEscapeHatchDialog(
+            userDisplayName = userDisplayName,
+            userEmail = userEmail,
+            settings = settings,
+            thermalState = thermalState,
+            networkGate = networkGateState,
+            actionLog = v2ActionLog,
+            atmosphere = atmosphere,
+            onToggleLocalOnly = { enabled -> onStageUiEvent(UiEvent.ToggleLocalOnly(enabled)) },
+            onSetSassLevel = { level -> onStageUiEvent(UiEvent.SetSassLevel(level)) },
+            onOpenStageScene = { scene ->
+                showEscapeHatchSheet = false
+                onStageUiEvent(UiEvent.OpenScene(scene, title = scene.label))
+            },
+            onRunBenchmark = {
+                showEscapeHatchSheet = false
+                onStageUiEvent(UiEvent.OpenScene(SceneType.DIAGNOSTICS, title = "Hardware & Bench"))
+                onStageUiEvent(UiEvent.RunBenchmark)
+            },
+            onClearActionLog = onClearActionLog,
+            onSignOut = {
+                showEscapeHatchSheet = false
+                onSignOut()
+            },
+            onDismiss = { showEscapeHatchSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun SarahEscapeHatchDialog(
+    userDisplayName: String?,
+    userEmail: String?,
+    settings: SarahSettingsState,
+    thermalState: ThermalGovernanceState,
+    networkGate: NetworkGateSnapshot,
+    actionLog: List<ActionLogEntry>,
+    atmosphere: SarahAtmosphere,
+    onToggleLocalOnly: (Boolean) -> Unit,
+    onSetSassLevel: (Int) -> Unit,
+    onOpenStageScene: (SceneType) -> Unit,
+    onRunBenchmark: () -> Unit,
+    onClearActionLog: () -> Unit,
+    onSignOut: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = atmosphere.surface.copy(alpha = 0.97f),
+            border = BorderStroke(1.dp, atmosphere.accentPrimary.copy(alpha = 0.50f)),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 500.dp)
+                .testTag("sarah_escape_hatch_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = userDisplayName ?: "Sarah Session",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = userEmail ?: "Google Authenticated Vault",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close session controls")
+                    }
+                }
+
+                HorizontalDivider(color = atmosphere.border.copy(alpha = 0.45f))
+
+                // Local-Only NetworkGate Switch + Bytes Readout
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = atmosphere.surfaceElevated,
+                    border = BorderStroke(1.dp, if (networkGate.localOnlyEnabled) EmeraldHealthy else atmosphere.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = if (networkGate.localOnlyEnabled) EmeraldHealthy else AmberSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text("Local-Only Privacy (NetworkGate)", style = MaterialTheme.typography.titleSmall)
+                            }
+                            Text(
+                                text = if (networkGate.localOnlyEnabled) {
+                                    "0 bytes transmitted today • Blocked: ${networkGate.blockedRequestsCount}"
+                                } else {
+                                    "Hybrid Sync active • Sent today: ${networkGate.totalBytesSentToday} B"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = networkGate.localOnlyEnabled,
+                            onCheckedChange = onToggleLocalOnly,
+                            modifier = Modifier.testTag("escape_hatch_local_only_switch")
+                        )
+                    }
+                }
+
+                // Sass Level 0..3 Slider
+                Column {
+                    Text(
+                        text = "Sass Mode Intensity: ${settings.sassLevel}/3 (${if (settings.sassLevel == 0) "Plain Warm" else "Max Deadpan"})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Slider(
+                        value = settings.sassLevel.toFloat(),
+                        onValueChange = { onSetSassLevel(it.toInt()) },
+                        valueRange = 0f..3f,
+                        steps = 2,
+                        modifier = Modifier.testTag("escape_hatch_sass_slider")
+                    )
+                }
+
+                // Thermal & Stage Shortcuts
+                StatusPill(
+                    label = "Governor: ${thermalState.compactSummary()}",
+                    color = if (thermalState.severity >= ThermalSeverity.SEVERE) MaterialTheme.colorScheme.error else CyanTertiary
+                )
+
+                Text(
+                    text = "Stage Workspaces (In-Hub)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = atmosphere.accentPrimary
+                )
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf(
+                        Triple(SceneType.TERMINAL, "Terminal", Icons.Rounded.Terminal),
+                        Triple(SceneType.MEMORY_MAP, "Memory & KG", Icons.Rounded.Psychology),
+                        Triple(SceneType.GITHUB, "GitHub", Icons.Rounded.Code),
+                        Triple(SceneType.WEB_RESEARCH, "Web", Icons.Rounded.Language),
+                        Triple(SceneType.FILES, "Files", Icons.Rounded.FolderOpen)
+                    ).forEach { (scene, label, icon) ->
+                        OutlinedButton(
+                            onClick = { onOpenStageScene(scene) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("escape_hatch_scene_${scene.id}")
+                        ) {
+                            Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(label)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onRunBenchmark,
+                        colors = ButtonDefaults.buttonColors(containerColor = atmosphere.accentPrimary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("escape_hatch_diagnostics_button")
+                    ) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Run Bench")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenStageScene(SceneType.LEARNED) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("escape_hatch_learned_button")
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Learned")
+                    }
+                }
+
+                // Recent v2 Action Log
+                if (actionLog.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Action Log (${actionLog.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CyanTertiary
+                        )
+                        TextButton(
+                            onClick = onClearActionLog,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("escape_hatch_clear_log_button")
+                        ) {
+                            Text("Clear Log")
+                        }
+                    }
+                    actionLog.take(4).forEach { entry ->
+                        Text(
+                            text = "[${entry.lane.badge}] ${entry.action} -> ${entry.outcome}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("escape_hatch_sign_out_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sign Out of Google Session")
+                }
+            }
+        }
     }
 }
 
@@ -1086,7 +1709,7 @@ private fun MinimalMessageBubble(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = message.text,
+                    text = ProsodyPlanParser.stripMarkers(message.text),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1112,32 +1735,39 @@ private fun MinimalMessageBubble(
                 if (!message.isUser) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = onShare,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("share_message_${message.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = "Share reply",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onSpeak,
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                contentDescription = "Speak reply",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                modifier = Modifier.size(17.dp)
-                            )
+                        Text(
+                            text = "${message.inferenceLane.badge} • ${message.latencyMs}ms",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = CyanTertiary.copy(alpha = 0.85f)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onShare,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("share_message_${message.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = "Share reply",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onSpeak,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = "Speak reply",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1151,77 +1781,124 @@ private fun VoiceDialogueDialog(
     atmosphere: SarahAtmosphere,
     voiceState: VoiceInteractionState,
     voicePersonalityProfile: VoicePersonalityProfile = VoicePersonalityProfile(),
+    speechSnapshot: MaxBlackSpeechSnapshot = MaxBlackSpeechSnapshot(),
+    handsFreeEnabled: Boolean = true,
+    onToggleHandsFree: (Boolean) -> Unit = {},
     voiceInteractionPipeline: VoiceInteractionPipeline?,
     isGenerating: Boolean,
     streamingText: String,
+    onInterruptSpeech: () -> Unit = {},
     onDismiss: () -> Unit,
     onTranscriptReady: (String) -> Unit
 ) {
-    DisposableEffect(voiceInteractionPipeline) {
+    val context = LocalContext.current
+
+    fun beginListeningCycle() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+        onInterruptSpeech()
+        voiceInteractionPipeline?.setHandsFreeMode(handsFreeEnabled)
+        voiceInteractionPipeline?.startListening { utterance ->
+            onTranscriptReady(utterance.transcript)
+        }
+    }
+
+    LaunchedEffect(voiceInteractionPipeline) {
         voiceInteractionPipeline?.checkAvailability()
+        beginListeningCycle()
+    }
+
+    DisposableEffect(voiceInteractionPipeline) {
         onDispose {
             voiceInteractionPipeline?.resetSession()
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             shape = RoundedCornerShape((atmosphere.cardCornerDp + 6f).dp),
             color = atmosphere.surface.copy(alpha = 0.96f),
             border = BorderStroke(1.dp, atmosphere.accentPrimary.copy(alpha = 0.45f)),
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 480.dp)
                 .testTag("voice_dialogue_dialog")
         ) {
             Column(
                 modifier = Modifier
-                    .padding(20.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Sarah",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = atmosphere.accentPrimary
-                    )
+                    Column {
+                        Text(
+                            text = "Sarah",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = atmosphere.accentPrimary
+                        )
+                        Text(
+                            text = speechSnapshot.activeVoiceLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                     StatusPill(
-                        label = when (voiceState.phase) {
-                            VoicePhase.READY, VoicePhase.LISTENING -> "LISTENING"
-                            VoicePhase.PROCESSING -> "THINKING"
+                        label = when {
+                            speechSnapshot.isSpeaking -> "SPEAKING"
+                            voiceState.phase == VoicePhase.READY || voiceState.phase == VoicePhase.LISTENING -> "LISTENING"
+                            voiceState.phase == VoicePhase.PROCESSING || isGenerating -> "THINKING"
+                            handsFreeEnabled -> "HANDS-FREE"
                             else -> voicePersonalityProfile.inflection.label.uppercase(Locale.US)
                         },
-                        color = if (voiceState.isListening) EmeraldHealthy else atmosphere.accentSecondary
+                        color = when {
+                            voiceState.isListening -> EmeraldHealthy
+                            speechSnapshot.isSpeaking -> atmosphere.accentPrimary
+                            else -> atmosphere.accentSecondary
+                        }
                     )
                 }
 
                 SarahUhdLivingOrb(
                     atmosphere = atmosphere,
                     isListening = voiceState.isListening,
-                    isGenerating = voiceState.isProcessing || isGenerating,
+                    isGenerating = voiceState.isProcessing || isGenerating || speechSnapshot.isSpeaking,
                     voiceRmsDb = voiceState.rmsDb,
-                    size = 100.dp,
-                    interactive = true
+                    size = 64.dp,
+                    interactive = true,
+                    onTapOrb = {
+                        if (voiceState.isListening) {
+                            voiceInteractionPipeline?.stopListening()
+                        } else {
+                            beginListeningCycle()
+                        }
+                    }
                 )
 
                 SarahVoiceWaveformCanvas(
                     isListening = voiceState.isListening,
-                    isProcessing = voiceState.isProcessing || isGenerating,
+                    isProcessing = voiceState.isProcessing || isGenerating || speechSnapshot.isSpeaking,
                     rmsDb = voiceState.rmsDb,
                     phase = voiceState.phase,
                     contextMode = voicePersonalityProfile.contextMode,
                     voiceProfile = voicePersonalityProfile,
                     compact = false,
-                    canvasHeight = 38.dp,
+                    canvasHeight = 24.dp,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 val displayText = when {
+                    speechSnapshot.isSpeaking && streamingText.isBlank() ->
+                        "Speaking as Max Black… tap the orb to interrupt."
                     streamingText.isNotBlank() -> streamingText
                     voiceState.partialTranscript.isNotBlank() &&
                         (voiceState.isListening || voiceState.isProcessing) -> voiceState.partialTranscript
@@ -1229,20 +1906,42 @@ private fun VoiceDialogueDialog(
                 }
                 Text(
                     text = displayText,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
+                    textAlign = TextAlign.Center,
+                    maxLines = 2
                 )
+
+                Surface(
+                    onClick = { onToggleHandsFree(!handsFreeEnabled) },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (handsFreeEnabled) EmeraldHealthy.copy(alpha = 0.16f) else atmosphere.surfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (handsFreeEnabled) EmeraldHealthy.copy(alpha = 0.55f) else atmosphere.border
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("voice_hands_free_toggle")
+                ) {
+                    Text(
+                        text = if (handsFreeEnabled) "Hands-Free ON • Auto-listen" else "Hands-Free OFF • Tap to enable",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (handsFreeEnabled) EmeraldHealthy else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
 
                 val latestVoiceResult = voiceState.latestResult
                 if (latestVoiceResult != null) {
-                    Row(
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
                             .testTag("voice_neural_hud"),
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         StatusPill(
                             label = "ROUTED ${voiceState.utterancesProcessed}",
@@ -1274,9 +1973,7 @@ private fun VoiceDialogueDialog(
                             if (voiceState.isListening) {
                                 voiceInteractionPipeline?.stopListening()
                             } else {
-                                voiceInteractionPipeline?.startListening { utterance ->
-                                    onTranscriptReady(utterance.transcript)
-                                }
+                                beginListeningCycle()
                             }
                         },
                         enabled = !voiceState.isProcessing && !isGenerating,
@@ -1290,6 +1987,7 @@ private fun VoiceDialogueDialog(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             when {
+                                speechSnapshot.isSpeaking -> "Interrupt"
                                 voiceState.isListening -> "Stop"
                                 voiceState.isProcessing -> "Thinking…"
                                 else -> "Speak"
@@ -1298,6 +1996,7 @@ private fun VoiceDialogueDialog(
                     }
                     TextButton(
                         onClick = {
+                            onInterruptSpeech()
                             voiceInteractionPipeline?.cancelListening()
                             onDismiss()
                         },

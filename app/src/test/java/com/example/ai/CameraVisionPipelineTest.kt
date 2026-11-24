@@ -175,6 +175,96 @@ class CameraVisionPipelineTest {
         bmp.recycle()
     }
 
+    @Test
+    fun processImageProxy_identifiesObjectsWithOnDeviceModelAndEmitsKnowledgeGraphMetadata() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine: SarahNeuralEngine = SarahNeuralEngineV1(SarahModelInstaller(context))
+        engine.ensureInitialized(forceWarmup = true)
+
+        val stubDetector = object : OnDeviceObjectDetector {
+            override suspend fun detectObjects(
+                bitmap: Bitmap,
+                vision: VisionAnalysisResult
+            ): OnDeviceDetectionBatch {
+                return OnDeviceDetectionBatch(
+                    objects = listOf(
+                        DetectedPhysicalObject(
+                            label = "Mechanical Keyboard",
+                            category = "Electronics",
+                            confidence = 0.94f,
+                            regionLabel = "Bottom-Center",
+                            boundingBoxNorm = listOf(0.20f, 0.55f, 0.80f, 0.88f),
+                            dominantColorName = "Charcoal",
+                            dominantColorHex = "#2A2D34",
+                            detectorModel = "ML Kit On-Device",
+                            metadata = mapOf(
+                                "object" to "Mechanical Keyboard",
+                                "category" to "Electronics",
+                                "color" to "Charcoal",
+                                "color_hex" to "#2A2D34",
+                                "region" to "Bottom-Center",
+                                "size_ratio" to "20% frame",
+                                "shape" to "Wide",
+                                "lighting" to "Well-Lit",
+                                "confidence" to "94%",
+                                "detector" to "ML Kit On-Device"
+                            )
+                        )
+                    ),
+                    modelName = "ML Kit + Sarah-Neural",
+                    usedMlKit = true
+                )
+            }
+        }
+
+        var kgCallbackReport: CameraSurroundingsReport? = null
+        val pipeline = CameraVisionPipeline(
+            neuralEngine = engine,
+            analysisIntervalMs = 0L,
+            hebbianConsolidationIntervalMs = 0L,
+            objectKnowledgeModule = CameraObjectKnowledgeModule(objectDetector = stubDetector),
+            onKnowledgeGraphUpdated = { report -> kgCallbackReport = report }
+        )
+
+        val width = 64
+        val height = 48
+        val buffer = ByteBuffer.allocateDirect(width * height * 4)
+        repeat(width * height) {
+            buffer.put(42.toByte())
+            buffer.put(45.toByte())
+            buffer.put(52.toByte())
+            buffer.put(255.toByte())
+        }
+        buffer.rewind()
+
+        val fakeProxy = createFakeRgbaImageProxy(
+            width = width,
+            height = height,
+            rotationDegrees = 0,
+            rgbaBuffer = buffer,
+            onClosed = {}
+        )
+
+        val result = pipeline.processImageProxy(fakeProxy, bypassThrottle = true)
+        assertNotNull(result)
+        assertEquals("ML Kit + Sarah-Neural", result!!.detectorModel)
+        assertTrue(result.kgTriplesIngested > 0)
+        assertTrue(pipeline.state.value.totalKgTriplesIngested > 0L)
+        assertTrue(pipeline.state.value.lastKnowledgeGraphNote.contains("Mechanical Keyboard"))
+        assertNotNull(kgCallbackReport)
+
+        val (triples, _) = engine.exportLearnedAssociations()
+        assertTrue(
+            "Expected Mechanical Keyboard descriptive metadata in KnowledgeGraph",
+            triples.any {
+                it.subject == "mechanical keyboard" &&
+                    it.metadata["shape"] == "Wide" &&
+                    it.metadata["detector"] == "ML Kit On-Device"
+            }
+        )
+        pipeline.shutdown()
+    }
+
     private fun createFakeRgbaImageProxy(
         width: Int,
         height: Int,

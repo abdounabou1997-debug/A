@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
@@ -61,6 +64,7 @@ import com.example.ui.theme.CyanTertiary
 import com.example.ui.theme.EmeraldHealthy
 import com.example.ui.theme.GraphiteBorder
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.NoirVioletPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateSurface
 import java.util.Locale
@@ -138,7 +142,11 @@ fun KnowledgeGraph(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${graph.webEntityCount} web entities • ${graph.linkedRoomMemoryCount} Room links • ${graph.relationshipCount} edges",
+                            text = if (graph.cameraObjectCount > 0) {
+                                "${graph.webEntityCount} web • ${graph.cameraObjectCount} camera • ${graph.linkedRoomMemoryCount} Room • ${graph.relationshipCount} edges"
+                            } else {
+                                "${graph.webEntityCount} web entities • ${graph.linkedRoomMemoryCount} Room links • ${graph.relationshipCount} edges"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -162,6 +170,7 @@ fun KnowledgeGraph(
                     val chipAccent = when (filterOption) {
                         KnowledgeGraphFilter.ALL -> CyanTertiary
                         KnowledgeGraphFilter.WEB_RESEARCH -> AmberSecondary
+                        KnowledgeGraphFilter.CAMERA_VISION -> NoirVioletPrimary
                         KnowledgeGraphFilter.ROOM_LINKS -> EmeraldHealthy
                     }
                     Surface(
@@ -233,8 +242,10 @@ fun KnowledgeGraph(
                             val touchesSelected = selectedNode != null &&
                                 (edge.sourceId == selectedNode.id || edge.targetId == selectedNode.id)
                             val edgeColor = when {
+                                touchesSelected && edge.isCameraVision -> NoirVioletPrimary
                                 touchesSelected && edge.isWebResearch -> AmberSecondary
                                 touchesSelected -> CyanTertiary
+                                edge.isCameraVision -> NoirVioletPrimary.copy(alpha = 0.48f)
                                 edge.isWebResearch -> AmberSecondary.copy(alpha = 0.42f)
                                 else -> GraphiteBorder.copy(alpha = 0.55f)
                             }
@@ -358,6 +369,7 @@ fun KnowledgeGraph(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SelectedKgNodeInspector(
     node: KgVisualNode,
@@ -394,6 +406,7 @@ private fun SelectedKgNodeInspector(
                     Icon(
                         imageVector = when (node.kind) {
                             KgNodeKind.WEB_ENTITY -> Icons.Rounded.Language
+                            KgNodeKind.CAMERA_OBJECT -> Icons.Rounded.CameraAlt
                             KgNodeKind.ROOM_MEMORY -> Icons.Rounded.Storage
                             KgNodeKind.HEBBIAN_CONCEPT -> Icons.Rounded.Memory
                             KgNodeKind.CONCEPT_ENTITY -> Icons.Rounded.Hub
@@ -423,6 +436,23 @@ private fun SelectedKgNodeInspector(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
+            if (node.metadata.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    node.metadata.entries
+                        .filter { (k, v) -> v.isNotBlank() && k != "object" }
+                        .take(8)
+                        .forEach { (k, v) ->
+                            StatusPill(
+                                label = "$k: $v",
+                                color = accent
+                            )
+                        }
+                }
+            }
+
             if (connectedEdges.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     connectedEdges.take(5).forEach { edge ->
@@ -436,7 +466,11 @@ private fun SelectedKgNodeInspector(
                         Text(
                             text = relationText,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = if (edge.isWebResearch) AmberSecondary else CyanTertiary,
+                            color = when {
+                                edge.isCameraVision -> NoirVioletPrimary
+                                edge.isWebResearch -> AmberSecondary
+                                else -> CyanTertiary
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -444,7 +478,7 @@ private fun SelectedKgNodeInspector(
                 }
             } else {
                 Text(
-                    text = "Standalone node — add related web research or Room memories to form links.",
+                    text = "Standalone node — add related web research, camera objects, or Room memories to form links.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -455,6 +489,7 @@ private fun SelectedKgNodeInspector(
 
 private fun nodeKindColor(kind: KgNodeKind): Color = when (kind) {
     KgNodeKind.WEB_ENTITY -> AmberSecondary
+    KgNodeKind.CAMERA_OBJECT -> NoirVioletPrimary
     KgNodeKind.ROOM_MEMORY -> CyanTertiary
     KgNodeKind.HEBBIAN_CONCEPT -> CoralPrimary
     KgNodeKind.CONCEPT_ENTITY -> EmeraldHealthy

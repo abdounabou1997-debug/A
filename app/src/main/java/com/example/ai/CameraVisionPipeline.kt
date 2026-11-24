@@ -34,7 +34,9 @@ data class LiveVisionFrameResult(
     val visualDescriptorPrompt: String,
     val detectedObjects: List<DetectedPhysicalObject> = emptyList(),
     val environmentCategory: String = "",
-    val kgTriplesIngested: Int = 0
+    val kgTriplesIngested: Int = 0,
+    val detectorModel: String = "Sarah-Neural Vision",
+    val metadataSummary: String = ""
 )
 
 data class LiveVisionState(
@@ -44,6 +46,8 @@ data class LiveVisionState(
     val hebbianConsolidations: Long = 0L,
     val totalKgTriplesIngested: Long = 0L,
     val environmentCategory: String = "",
+    val activeDetectorModel: String = "ML Kit + Sarah-Neural",
+    val lastKnowledgeGraphNote: String = "",
     val latestResult: LiveVisionFrameResult? = null,
     val lastError: String? = null
 )
@@ -51,9 +55,9 @@ data class LiveVisionState(
 /**
  * Real-time CameraX [ImageAnalysis] -> [SarahVisionAnalyzer] -> [CameraObjectKnowledgeModule] -> [SarahNeuralEngine] pipeline.
  *
- * Bridges live camera frames from CameraX into Sarah-Neural v1 with non-blocking
- * backpressure ([ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST]), RGBA-to-Bitmap extraction,
- * orientation normalization, spatial object detection -> KnowledgeGraph ingestion,
+ * Bridges live camera frames from CameraX into Sarah-Neural v1 and on-device object recognition with
+ * non-blocking backpressure ([ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST]), RGBA-to-Bitmap extraction,
+ * orientation normalization, object identification -> descriptive KnowledgeGraph metadata ingestion,
  * semantic descriptor projection, and throttled Hebbian consolidation.
  */
 class CameraVisionPipeline(
@@ -61,7 +65,8 @@ class CameraVisionPipeline(
     private val analysisIntervalMs: Long = 350L,
     private val hebbianConsolidationIntervalMs: Long = 1600L,
     private val objectKnowledgeModule: CameraObjectKnowledgeModule = CameraObjectKnowledgeModule(),
-    private val onSurroundingsMemory: (suspend (summaryText: String, tags: List<String>) -> Unit)? = null
+    private val onSurroundingsMemory: (suspend (summaryText: String, tags: List<String>) -> Unit)? = null,
+    private val onKnowledgeGraphUpdated: (suspend (CameraSurroundingsReport) -> Unit)? = null
 ) {
     private val _state = MutableStateFlow(LiveVisionState())
     val state: StateFlow<LiveVisionState> = _state.asStateFlow()
@@ -129,6 +134,7 @@ class CameraVisionPipeline(
 
     fun shutdown() {
         resetSession()
+        objectKnowledgeModule.close()
         synchronized(executorLock) {
             analyzerExecutor?.shutdown()
             analyzerExecutor = null
@@ -318,6 +324,7 @@ class CameraVisionPipeline(
 
         if (surroundingsReport.ingestedTriplesCount > 0) {
             kgTriplesCounter.addAndGet(surroundingsReport.ingestedTriplesCount.toLong())
+            onKnowledgeGraphUpdated?.invoke(surroundingsReport)
         }
 
         val prevTs = prevFrameTimestampMs.getAndSet(now)
@@ -341,7 +348,9 @@ class CameraVisionPipeline(
             visualDescriptorPrompt = descriptorPrompt,
             detectedObjects = surroundingsReport.detectedObjects,
             environmentCategory = surroundingsReport.environmentCategory,
-            kgTriplesIngested = surroundingsReport.ingestedTriplesCount
+            kgTriplesIngested = surroundingsReport.ingestedTriplesCount,
+            detectorModel = surroundingsReport.detectorModel,
+            metadataSummary = surroundingsReport.metadataSummary
         )
 
         _state.update {
@@ -351,6 +360,12 @@ class CameraVisionPipeline(
                 hebbianConsolidations = hebbianCounter.get(),
                 totalKgTriplesIngested = kgTriplesCounter.get(),
                 environmentCategory = surroundingsReport.environmentCategory,
+                activeDetectorModel = surroundingsReport.detectorModel,
+                lastKnowledgeGraphNote = if (surroundingsReport.ingestedTriplesCount > 0) {
+                    surroundingsReport.metadataSummary
+                } else {
+                    it.lastKnowledgeGraphNote
+                },
                 latestResult = result,
                 lastError = null
             )

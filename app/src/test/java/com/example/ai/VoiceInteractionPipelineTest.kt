@@ -230,6 +230,44 @@ class VoiceInteractionPipelineTest {
         scope.cancel()
     }
 
+    @Test
+    fun handsFreeMode_recoversFromSpeechTimeoutAndSupportsVoiceExitActions(): Unit = runBlocking {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val fakeClient = FakeSpeechRecognizerClient(available = true)
+        val pipeline = VoiceInteractionPipeline(
+            context = app,
+            neuralEngine = engine,
+            scope = scope,
+            recognizerFactory = { fakeClient }
+        )
+
+        pipeline.setHandsFreeMode(true)
+        assertTrue(pipeline.state.value.isHandsFree)
+        assertTrue(pipeline.startListening { })
+        fakeClient.startCalled = false
+
+        // Silence timeout in hands-free mode should stay READY instead of failing fatally
+        pipeline.recognitionListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(VoicePhase.READY, pipeline.state.value.phase)
+        assertEquals(null, pipeline.state.value.lastError)
+        assertTrue(pipeline.resumeHandsFreeListening())
+        assertTrue(fakeClient.startCalled)
+
+        pipeline.cancelListening()
+        assertFalse(pipeline.state.value.isHandsFree)
+
+        assertTrue(SarahConversationalRouter.detectAction("hands-free mode") is SarahConversationalAction.OpenVoice)
+        assertTrue(SarahConversationalRouter.detectAction("stop listening") is SarahConversationalAction.StopHandsFreeVoice)
+        assertEquals(
+            SarahConversationalAction.SetVoiceAutoSpeak(enabled = false),
+            SarahConversationalRouter.detectAction("mute voice")
+        )
+
+        pipeline.shutdown()
+        scope.cancel()
+    }
+
     private class FakeSpeechRecognizerClient(
         private val available: Boolean
     ) : SpeechRecognizerClient {

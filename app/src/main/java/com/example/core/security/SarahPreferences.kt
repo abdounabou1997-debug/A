@@ -48,7 +48,9 @@ data class SarahSettingsState(
     val activeControllerProfileId: String = "ds4_nav_default",
     val ds4OfflineMode: Boolean = false,
     val ds4OverlayEnabled: Boolean = false,
-    val ds4LowBatteryThreshold: Int = 20
+    val ds4LowBatteryThreshold: Int = 20,
+    val sassLevel: Int = 2,
+    val persistedStageJson: String = ""
 )
 
 class SarahPreferences(private val context: Context) {
@@ -80,6 +82,8 @@ class SarahPreferences(private val context: Context) {
         val DS4_OFFLINE_MODE = booleanPreferencesKey("ds4_offline_mode")
         val DS4_OVERLAY_ENABLED = booleanPreferencesKey("ds4_overlay_enabled")
         val DS4_LOW_BATTERY_THRESHOLD = intPreferencesKey("ds4_low_battery_threshold")
+        val SASS_LEVEL = intPreferencesKey("sass_level")
+        val PERSISTED_STAGE_JSON = stringPreferencesKey("persisted_stage_json")
     }
 
     val settingsFlow: Flow<SarahSettingsState> = context.sarahDataStore.data.map { prefs ->
@@ -115,7 +119,9 @@ class SarahPreferences(private val context: Context) {
             activeControllerProfileId = prefs[Keys.ACTIVE_CONTROLLER_PROFILE_ID] ?: "ds4_nav_default",
             ds4OfflineMode = prefs[Keys.DS4_OFFLINE_MODE] ?: false,
             ds4OverlayEnabled = prefs[Keys.DS4_OVERLAY_ENABLED] ?: false,
-            ds4LowBatteryThreshold = (prefs[Keys.DS4_LOW_BATTERY_THRESHOLD] ?: 20).coerceIn(5, 50)
+            ds4LowBatteryThreshold = (prefs[Keys.DS4_LOW_BATTERY_THRESHOLD] ?: 20).coerceIn(5, 50),
+            sassLevel = (prefs[Keys.SASS_LEVEL] ?: 2).coerceIn(0, 3),
+            persistedStageJson = prefs[Keys.PERSISTED_STAGE_JSON].orEmpty()
         )
     }
 
@@ -186,6 +192,18 @@ class SarahPreferences(private val context: Context) {
     suspend fun setLocalOnlyMode(enabled: Boolean) {
         context.sarahDataStore.edit { prefs ->
             prefs[Keys.LOCAL_ONLY_MODE] = enabled
+        }
+    }
+
+    suspend fun setSassLevel(level: Int) {
+        context.sarahDataStore.edit { prefs ->
+            prefs[Keys.SASS_LEVEL] = level.coerceIn(0, 3)
+        }
+    }
+
+    suspend fun savePersistedStageJson(json: String) {
+        context.sarahDataStore.edit { prefs ->
+            prefs[Keys.PERSISTED_STAGE_JSON] = json.take(8192)
         }
     }
 

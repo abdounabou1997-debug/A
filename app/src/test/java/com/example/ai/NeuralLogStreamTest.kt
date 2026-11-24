@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -42,7 +43,7 @@ class NeuralLogStreamTest {
             neuralLogStream = logStream
         )
 
-        val liveCollected = async {
+        val liveCollected = async(start = CoroutineStart.UNDISPATCHED) {
             engine.observeSynapticStream().take(4).toList()
         }
 

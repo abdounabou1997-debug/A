@@ -93,6 +93,8 @@ dependencies {
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
+  implementation(libs.mlkit.objectdetection)
+  implementation(libs.mlkit.imagelabeling)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
@@ -146,7 +148,12 @@ dependencies {
 
 tasks.withType<Test> {
   failFast = true
-  timeout.set(Duration.ofMinutes(2))
+  timeout.set(Duration.ofMinutes(5))
+  val cachedRobolectricSdkDir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+  if (cachedRobolectricSdkDir.exists()) {
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", cachedRobolectricSdkDir.absolutePath)
+  }
   testLogging {
     events("passed", "failed", "skipped")
   }

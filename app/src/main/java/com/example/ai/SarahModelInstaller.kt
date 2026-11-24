@@ -31,7 +31,9 @@ data class KnowledgeTriple(
     val predicate: String,
     val obj: String,
     val weight: Float = 0.75f,
-    val source: String = "seed"
+    val source: String = "seed",
+    val metadata: Map<String, String> = emptyMap(),
+    val updatedAtMs: Long = 0L
 )
 
 @Serializable

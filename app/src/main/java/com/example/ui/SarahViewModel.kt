@@ -270,6 +270,36 @@ class SarahViewModel(
     val humanInteractionState: StateFlow<com.example.ai.HumanInteractionState> =
         orchestrator.humanInteractiveEngine.state
 
+    // Sarah v2 Reactive Flows
+    val sceneDirector: com.example.ai.v2.SceneDirector = orchestrator.sceneDirector
+    val sceneDirectorState: StateFlow<com.example.ai.v2.SceneDirectorState> = orchestrator.sceneDirector.state
+    val thermalState: StateFlow<com.example.ai.v2.ThermalGovernanceState> = orchestrator.thermalGovernor.state
+    val networkGateState: StateFlow<com.example.ai.v2.NetworkGateSnapshot> = orchestrator.networkGate.snapshot
+    val v2ActionLog: StateFlow<List<com.example.ai.v2.ActionLogEntry>> = orchestrator.v2ActionLog.entries
+
+    private val _benchReport = MutableStateFlow<com.example.ai.v2.BenchReport?>(null)
+    val benchReport: StateFlow<com.example.ai.v2.BenchReport?> = _benchReport.asStateFlow()
+
+    private val _isRunningBench = MutableStateFlow(false)
+    val isRunningBench: StateFlow<Boolean> = _isRunningBench.asStateFlow()
+
+    fun executePredictiveSuggestion(suggestion: com.example.ai.v2.PredictiveActionSuggestion) {
+        when (suggestion.kind) {
+            com.example.ai.v2.HorizonActionKind.OPEN_SCENE -> {
+                val scene = suggestion.targetScene ?: com.example.ai.v2.SceneType.ORB
+                openStageScene(scene, title = scene.label, subtitle = suggestion.rationale)
+            }
+            com.example.ai.v2.HorizonActionKind.RUN_BENCHMARK -> {
+                openStageScene(com.example.ai.v2.SceneType.DIAGNOSTICS, title = "Hardware & Bench")
+                runV2Benchmark()
+            }
+            com.example.ai.v2.HorizonActionKind.SEND_PROMPT -> {
+                val p = suggestion.promptToSend ?: return
+                sendMessage(p)
+            }
+        }
+    }
+
     fun setQuantumPerformanceProfile(
         profile: com.example.ai.quantum.QuantumPerformanceProfile,
         autoBalanced: Boolean
@@ -434,8 +464,15 @@ class SarahViewModel(
     }
 
     fun setLocalOnlyMode(enabled: Boolean) {
+        orchestrator.networkGate.setLocalOnly(enabled)
         viewModelScope.launch {
             prefs.setLocalOnlyMode(enabled)
+            orchestrator.v2ActionLog.record(
+                lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                action = "set_local_only",
+                tier = com.example.ai.v2.ToolPermissionTier.TIER_B_CONFIRM,
+                outcome = if (enabled) "LOCAL_ONLY_ON (0B)" else "HYBRID_ONLINE"
+            )
             orchestrator.recordAudit(
                 userId = currentUserId,
                 action = if (enabled) "LOCAL_ONLY_MODE_ON" else "LOCAL_ONLY_MODE_OFF",
@@ -449,11 +486,108 @@ class SarahViewModel(
                 latencyMs = 2L
             )
             _statusBanner.value = if (enabled) {
-                "Local-Only Privacy Mode ON — cloud sync & external network tools disabled."
+                "Local-Only Privacy Mode ON — zero outbound bytes enforced."
             } else {
                 "Local-Only Privacy Mode OFF — cloud sync restored."
             }
         }
+    }
+
+    fun setSassLevel(level: Int) {
+        val clamped = level.coerceIn(0, 3)
+        viewModelScope.launch {
+            prefs.setSassLevel(clamped)
+            orchestrator.v2ActionLog.record(
+                lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                action = "set_sass_level",
+                tier = com.example.ai.v2.ToolPermissionTier.TIER_A_AUTO,
+                outcome = "LEVEL_$clamped"
+            )
+            _statusBanner.value = "Persona cadence set to level $clamped (${if (clamped == 0) "Plain Warm" else "Sass $clamped/3"})."
+        }
+    }
+
+    fun runV2Benchmark() {
+        if (_isRunningBench.value) return
+        viewModelScope.launch {
+            _isRunningBench.value = true
+            runCatching {
+                orchestrator.benchRunner.runDiagnosticsBench()
+            }.onSuccess { report ->
+                _benchReport.value = report
+                orchestrator.v2ActionLog.record(
+                    lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                    action = "run_diagnostics_bench",
+                    tier = com.example.ai.v2.ToolPermissionTier.TIER_A_AUTO,
+                    outcome = "L0=${"%.1f".format(Locale.US, report.lane0AvgMs)}ms"
+                )
+                _statusBanner.value = "Hardware Bench: Lane 0 ${"%.2f".format(Locale.US, report.lane0AvgMs)}ms • ${report.recommendedLane.badge}"
+            }.onFailure { err ->
+                _statusBanner.value = "Bench failed: ${err.localizedMessage}"
+            }
+            _isRunningBench.value = false
+        }
+    }
+
+    fun openStageScene(
+        scene: com.example.ai.v2.SceneType,
+        title: String = scene.label,
+        subtitle: String = ""
+    ) {
+        if (scene == com.example.ai.v2.SceneType.LEARNED) {
+            val triples = _knowledgeTriples.value
+            val mems = memories.value
+            val bullets = buildList {
+                triples.takeLast(2).forEach { t ->
+                    add("${t.subject} ${t.predicate.replace('_', ' ')} ${t.obj}")
+                }
+                mems.take(2).forEach { m ->
+                    add(m.content.take(96).replace("\n", " "))
+                }
+            }.distinct().take(3).ifEmpty {
+                listOf("Local neural encoder active (${mems.size} memories, ${triples.size} graph links).")
+            }
+            sceneDirector.showLearnedDigest(
+                com.example.ai.v2.StageLearnedDigest(
+                    headline = "What I Learned Recently",
+                    bullets = bullets
+                )
+            )
+        } else {
+            sceneDirector.open(com.example.ai.v2.SceneRequest(scene = scene, title = title, subtitle = subtitle))
+        }
+    }
+
+    fun approvePendingTool() {
+        val pending = sceneDirectorState.value.pendingConfirmation ?: return
+        viewModelScope.launch {
+            val out = orchestrator.executeApprovedV2Tool(currentUserId, pending.call)
+            _messages.update {
+                it + SarahChatMessage(
+                    isUser = false,
+                    text = out,
+                    expert = CognitiveExpert.SYSTEM_TERMINAL,
+                    confidence = 0.99f,
+                    inferenceLane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX
+                )
+            }
+            _statusBanner.value = out
+        }
+    }
+
+    fun dismissPendingTool() {
+        sceneDirector.clearConfirmation()
+        orchestrator.v2ActionLog.record(
+            lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+            action = "tier_b_dismissed",
+            tier = com.example.ai.v2.ToolPermissionTier.TIER_B_CONFIRM,
+            outcome = "CANCELED"
+        )
+    }
+
+    fun clearV2ActionLog() {
+        orchestrator.v2ActionLog.clear()
+        _statusBanner.value = "Cleared session Action Log."
     }
 
     fun updatePersonalityTrait(trait: PersonalityTrait, value: Float) {
@@ -532,6 +666,10 @@ class SarahViewModel(
                 tags = tags,
                 importance = 0.80
             )
+            refreshLearnedAssociations()
+            _modelMetrics.value = orchestrator.neuralEngine.getMetrics()
+        },
+        onKnowledgeGraphUpdated = {
             refreshLearnedAssociations()
             _modelMetrics.value = orchestrator.neuralEngine.getMetrics()
         }
@@ -780,7 +918,68 @@ class SarahViewModel(
         viewModelScope.launch {
             while (isActive) {
                 refreshTelemetry()
+                orchestrator.thermalGovernor.sampleNow()
                 delay(4000L)
+            }
+        }
+        viewModelScope.launch {
+            sceneDirector.uiEvents.collect { evt ->
+                when (evt) {
+                    is com.example.ai.v2.UiEvent.ApproveTool -> approvePendingTool()
+                    is com.example.ai.v2.UiEvent.DismissTool -> dismissPendingTool()
+                    is com.example.ai.v2.UiEvent.CancelTimelineItem -> sceneDirector.removeTimelineItem(evt.itemId)
+                    is com.example.ai.v2.UiEvent.UpdateDraftBody -> sceneDirector.updateDraftBody(evt.body)
+                    is com.example.ai.v2.UiEvent.ToggleLocalOnly -> setLocalOnlyMode(evt.enabled)
+                    is com.example.ai.v2.UiEvent.SetSassLevel -> setSassLevel(evt.level)
+                    is com.example.ai.v2.UiEvent.RunBenchmark -> runV2Benchmark()
+                    is com.example.ai.v2.UiEvent.ExecuteTerminal -> executeTerminal(evt.command)
+                    is com.example.ai.v2.UiEvent.TriggerSelfImprovement -> triggerSelfImprovementCycle()
+                    is com.example.ai.v2.UiEvent.ExportKnowledgeGraph -> exportKnowledgeGraphNow()
+                    is com.example.ai.v2.UiEvent.DeleteMemory -> deleteMemory(evt.memoryId)
+                    is com.example.ai.v2.UiEvent.SearchGithub -> searchPublicGithubRepos(evt.query)
+                    is com.example.ai.v2.UiEvent.LoadMyGithubRepos -> loadGithubRepos()
+                    is com.example.ai.v2.UiEvent.OpenGithubRepoSlug -> {
+                        val repoDto = _githubState.value.repos.firstOrNull {
+                            it.fullName.equals(evt.fullName, ignoreCase = true)
+                        } ?: GitHubRepoDto(
+                            id = evt.fullName.hashCode().toLong(),
+                            name = evt.fullName.substringAfter('/', evt.fullName),
+                            fullName = evt.fullName,
+                            description = null,
+                            language = null,
+                            stars = 0,
+                            private = false,
+                            defaultBranch = "main",
+                            htmlUrl = "https://github.com/${evt.fullName}"
+                        )
+                        openGithubRepo(repoDto, evt.path)
+                    }
+                    is com.example.ai.v2.UiEvent.OpenGithubFilePath -> {
+                        val item = _githubState.value.directoryItems.firstOrNull { it.path == evt.path }
+                        if (item != null) openGithubFile(item)
+                    }
+                    is com.example.ai.v2.UiEvent.SelectGithubRepoSection -> selectGithubRepoSection(evt.section)
+                    is com.example.ai.v2.UiEvent.RunWebResearch -> runWebResearch(evt.query)
+                    is com.example.ai.v2.UiEvent.CreateQuickNote -> createSandboxDocument(
+                        fileName = evt.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "sarah_note" } + ".md",
+                        content = evt.body,
+                        formatExt = "md"
+                    )
+                    is com.example.ai.v2.UiEvent.AskSarah -> sendMessage(evt.prompt)
+                    else -> Unit
+                }
+            }
+        }
+        // Persist active Stage scene & timeline timers cleanly across restarts
+        viewModelScope.launch {
+            var firstEmission = true
+            sceneDirectorState.collect { st ->
+                if (firstEmission) {
+                    firstEmission = false
+                    return@collect
+                }
+                delay(250L)
+                prefs.savePersistedStageJson(sceneDirector.exportSnapshotJson())
             }
         }
         // Automatic synchronized JSON backup whenever KnowledgeGraph memories, Hebbian nodes, or triples change
@@ -1008,7 +1207,7 @@ class SarahViewModel(
                                     latencyHistoryMs = (cur.latencyHistoryMs + update.message.latencyMs.toFloat()).takeLast(14)
                                 )
                             }
-                            onCompleteReply?.invoke(update.message.text)
+                            onCompleteReply?.invoke(update.message.prosodySpokenText)
                         }
                     }
                 }
@@ -1622,6 +1821,31 @@ class SarahViewModel(
     private val fileStudio = com.example.integrations.SarahFileStudio(orchestrator.appContext)
     private val _workspaceFiles = MutableStateFlow<List<com.example.integrations.SarahFileArtifact>>(emptyList())
     val workspaceFiles: StateFlow<List<com.example.integrations.SarahFileArtifact>> = _workspaceFiles.asStateFlow()
+
+    val predictiveSuggestions: StateFlow<List<com.example.ai.v2.PredictiveActionSuggestion>> = combine(
+        _messages,
+        memories,
+        _knowledgeTriples,
+        _workspaceFiles,
+        combine(sceneDirectorState, thermalState, networkGateState, liveVisionState) { st, th, ng, vis ->
+            listOf(st, th, ng, vis)
+        }
+    ) { msgs, mems, triples, files, sysTuple ->
+        val st = sysTuple[0] as com.example.ai.v2.SceneDirectorState
+        val th = sysTuple[1] as com.example.ai.v2.ThermalGovernanceState
+        val ng = sysTuple[2] as com.example.ai.v2.NetworkGateSnapshot
+        val vis = sysTuple[3] as LiveVisionState
+        com.example.ai.v2.PredictiveHorizonEngine.computeSuggestions(
+            messages = msgs,
+            memories = mems,
+            triples = triples,
+            workspaceFiles = files,
+            activeScene = st.current.scene,
+            thermalState = th,
+            networkGate = ng,
+            liveVisionState = vis
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     fun refreshWorkspaceFiles() {
         _workspaceFiles.value = fileStudio.listWorkspaceFiles()

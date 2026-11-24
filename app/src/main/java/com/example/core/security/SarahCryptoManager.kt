@@ -92,4 +92,40 @@ object SarahCryptoManager {
     ): String {
         return sha256Hex("$prevHash|$action|$pipeline|$detail|$timestampMs")
     }
+
+    /**
+     * Client-side AES-256-GCM passphrase encryption (PBKDF2WithHmacSHA256, 100k iterations)
+     * so exported Knowledge Graph or Memory snapshots remain unreadable without user passphrase.
+     */
+    fun encryptWithPassphrase(plaintext: String, passphrase: String): String {
+        require(passphrase.isNotBlank()) { "Passphrase must not be blank." }
+        val rng = java.security.SecureRandom()
+        val salt = ByteArray(16).also { rng.nextBytes(it) }
+        val iv = ByteArray(IV_LENGTH_BYTES).also { rng.nextBytes(it) }
+        val keySpec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 100_000, 256)
+        val secretFactory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val derived = javax.crypto.spec.SecretKeySpec(secretFactory.generateSecret(keySpec).encoded, "AES")
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, derived, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val cipherBytes = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+        val saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(cipherBytes, Base64.NO_WRAP)
+        return "SARAH_V2_ENC:$saltB64:$ivB64:$ctB64"
+    }
+
+    fun decryptWithPassphrase(payload: String, passphrase: String): String {
+        require(payload.startsWith("SARAH_V2_ENC:")) { "Unsupported encrypted payload header." }
+        val parts = payload.split(":")
+        require(parts.size == 4) { "Corrupted encrypted payload structure." }
+        val salt = Base64.decode(parts[1], Base64.NO_WRAP)
+        val iv = Base64.decode(parts[2], Base64.NO_WRAP)
+        val cipherBytes = Base64.decode(parts[3], Base64.NO_WRAP)
+        val keySpec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 100_000, 256)
+        val secretFactory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val derived = javax.crypto.spec.SecretKeySpec(secretFactory.generateSecret(keySpec).encoded, "AES")
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, derived, GCMParameterSpec(GCM_TAG_BITS, iv))
+        return String(cipher.doFinal(cipherBytes), StandardCharsets.UTF_8)
+    }
 }

@@ -1,6 +1,8 @@
 package com.example.integrations
 
 import android.util.Base64
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
@@ -180,14 +182,22 @@ class GitHubService(
     baseUrl: String = "https://api.github.com/",
     okHttpClient: OkHttpClient? = null
 ) {
-    private val okHttp = okHttpClient ?: OkHttpClient.Builder()
+    private val okHttp = (okHttpClient?.newBuilder() ?: OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS))
         .addInterceptor { chain ->
-            val req = chain.request().newBuilder()
+            if (!NetworkGate.shared.checkAllowed(NetworkFeature.GITHUB)) {
+                throw java.io.IOException("GitHub API blocked: Local-Only Privacy Mode is active (0 bytes sent).")
+            }
+            val original = chain.request()
+            val req = original.newBuilder()
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "SarahAI-Android-Platform/1.0")
+                .header("User-Agent", "SarahAI-Android-Platform/2.0")
                 .build()
+            NetworkGate.shared.recordBytesSent(
+                NetworkFeature.GITHUB,
+                req.url.toString().length.toLong() + 192L
+            )
             chain.proceed(req)
         }
         .build()

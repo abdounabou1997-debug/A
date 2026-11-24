@@ -19,6 +19,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -94,6 +96,7 @@ import com.example.ui.theme.SlateSurface
 import com.example.worker.SarahEvolutionWorker
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemorySkillsScreen(
     memories: List<MemoryChunkEntity>,
@@ -285,20 +288,20 @@ fun MemorySkillsScreen(
                         )
                     }
                     item {
+                        WarmActionChip(
+                            label = "Visualize Associations in D3 Map",
+                            onClick = { selectedTab = 5 },
+                            accentColor = CyanTertiary,
+                            modifier = Modifier.testTag("open_d3_from_kg_chip")
+                        )
+                    }
+                    item {
                         KnowledgeGraphBackupCard(
                             backupState = kgBackupState,
                             autoSyncEnabled = autoExportKnowledgeGraph,
                             onToggleAutoSync = onToggleAutoExportKg,
                             onExportNow = onExportKnowledgeGraphNow,
                             onExportToSafUri = onExportKnowledgeGraphToSaf
-                        )
-                    }
-                    item {
-                        WarmActionChip(
-                            label = "Visualize Associations in D3 Map",
-                            onClick = { selectedTab = 5 },
-                            accentColor = CyanTertiary,
-                            modifier = Modifier.testTag("open_d3_from_kg_chip")
                         )
                     }
                     items(triples) { triple ->
@@ -308,25 +311,43 @@ fun MemorySkillsScreen(
                             border = BorderStroke(1.dp, GraphiteBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${triple.subject}  →  ${triple.predicate.replace('_', ' ')}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = CoralPrimary
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = triple.obj,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${triple.subject}  →  ${triple.predicate.replace('_', ' ')}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = CoralPrimary
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = triple.obj,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    StatusPill(triple.source.uppercase(Locale.US), CyanTertiary)
                                 }
-                                StatusPill(triple.source.uppercase(Locale.US), CyanTertiary)
+                                if (triple.metadata.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        triple.metadata.entries
+                                            .filter { (k, v) -> v.isNotBlank() && k != "object" }
+                                            .take(6)
+                                            .forEach { (k, v) ->
+                                                StatusPill("$k: $v", AmberSecondary)
+                                            }
+                                    }
+                                }
                             }
                         }
                     }

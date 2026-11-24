@@ -34,6 +34,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -99,6 +101,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.ai.CameraVisionPipeline
+import com.example.ai.DetectedPhysicalObject
 import com.example.ai.LiveVisionFrameResult
 import com.example.ai.LiveVisionState
 import com.example.ui.theme.AmberSecondary
@@ -107,6 +110,8 @@ import com.example.ui.theme.CoralPrimary
 import com.example.ui.theme.CyanTertiary
 import com.example.ui.theme.EmeraldHealthy
 import com.example.ui.theme.GraphiteBorder
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.NoirVioletPrimary
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateSurface
 import kotlinx.coroutines.launch
@@ -284,6 +289,22 @@ fun CameraVisionOverlay(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Live Detected Object Bounding Boxes Overlay
+        val detectedForBoxes = if (!isAnalysisPaused) {
+            liveVisionState.latestResult?.detectedObjects.orEmpty()
+        } else {
+            emptyList()
+        }
+        if (detectedForBoxes.isNotEmpty()) {
+            DetectedObjectBoxesOverlay(
+                objects = detectedForBoxes,
+                mirrorHorizontal = useFrontCamera,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("camera_object_boxes_overlay")
+            )
+        }
 
         // Responsive Neural Reticle & Atmospheric Framing Overlay
         NeuralViewfinderReticle(
@@ -522,6 +543,10 @@ fun CameraVisionOverlay(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.testTag("camera_detected_objects_hud")
                             ) {
+                                StatusPill(
+                                    label = latest.detectorModel,
+                                    color = NoirVioletPrimary
+                                )
                                 if (latest.environmentCategory.isNotBlank()) {
                                     StatusPill(
                                         label = "ENV: ${latest.environmentCategory}",
@@ -530,13 +555,13 @@ fun CameraVisionOverlay(
                                 }
                                 latest.detectedObjects.take(3).forEach { obj ->
                                     StatusPill(
-                                        label = "${obj.label} ${(obj.confidence * 100).toInt()}%",
+                                        label = "${obj.label} • ${obj.dominantColorName} ${(obj.confidence * 100).toInt()}%",
                                         color = AmberSecondary
                                     )
                                 }
                                 if (liveVisionState.totalKgTriplesIngested > 0L) {
                                     StatusPill(
-                                        label = "+${liveVisionState.totalKgTriplesIngested} KG",
+                                        label = "+${liveVisionState.totalKgTriplesIngested} KG META",
                                         color = CoralPrimary
                                     )
                                 }
@@ -700,6 +725,65 @@ fun CameraVisionOverlay(
                 Icon(Icons.Rounded.CameraAlt, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.camera_capture_analyze_cta))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetectedObjectBoxesOverlay(
+    objects: List<DetectedPhysicalObject>,
+    mirrorHorizontal: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = listOf(CoralPrimary, CyanTertiary, AmberSecondary, EmeraldHealthy, NoirVioletPrimary)
+    BoxWithConstraints(modifier = modifier) {
+        val wDp = maxWidth
+        val hDp = maxHeight
+        objects.take(4).forEachIndexed { idx, obj ->
+            val box = obj.boundingBoxNorm
+            if (box.size >= 4) {
+                val rawLeft = box[0].coerceIn(0f, 0.92f)
+                val rawTop = box[1].coerceIn(0f, 0.92f)
+                val rawRight = box[2].coerceIn(rawLeft + 0.06f, 1f)
+                val rawBottom = box[3].coerceIn(rawTop + 0.06f, 1f)
+
+                val leftFrac = if (mirrorHorizontal) (1f - rawRight).coerceIn(0f, 0.92f) else rawLeft
+                val rightFrac = if (mirrorHorizontal) (1f - rawLeft).coerceIn(leftFrac + 0.06f, 1f) else rawRight
+
+                val boxLeft = wDp * leftFrac
+                val boxTop = hDp * rawTop
+                val boxW = (wDp * (rightFrac - leftFrac)).coerceAtLeast(56.dp)
+                val boxH = (hDp * (rawBottom - rawTop)).coerceAtLeast(40.dp)
+                val accent = palette[idx % palette.size]
+
+                Box(
+                    modifier = Modifier
+                        .offset(x = boxLeft, y = boxTop)
+                        .size(width = boxW, height = boxH)
+                ) {
+                    Surface(
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.85f)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {}
+                    Surface(
+                        color = ObsidianBg.copy(alpha = 0.82f),
+                        shape = RoundedCornerShape(topStart = 10.dp, bottomEnd = 10.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                        modifier = Modifier.align(Alignment.TopStart)
+                    ) {
+                        Text(
+                            text = "${obj.label} ${(obj.confidence * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
         }
     }
