@@ -60,7 +60,9 @@ fun SarahUhdAmbientBackdrop(
     isListening: Boolean,
     isGenerating: Boolean,
     voiceRmsDb: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rippleCenter: Offset? = null,
+    rippleProgress: Float = 1f
 ) {
     val transition = rememberInfiniteTransition(label = "uhd_backdrop")
     val drift by transition.animateFloat(
@@ -140,6 +142,25 @@ fun SarahUhdAmbientBackdrop(
             radius = maxDim * (glowScale * 0.84f)
         )
 
+        // Interactive bioluminescent star-motes drifting organically
+        for (idx in 0 until 14) {
+            val seedAngle = idx * 1.618f * PI.toFloat()
+            val orbitX = (0.12f + ((idx * 19) % 76) / 100f) + 0.03f * cos(drift + seedAngle)
+            val orbitY = (0.10f + ((idx * 29) % 80) / 100f) + 0.03f * sin(drift * 0.9f + seedAngle)
+            val moteCenter = Offset(w * orbitX, h * orbitY)
+            val shimmer = 0.22f + 0.28f * (0.5f + 0.5f * sin(drift * 1.7f + seedAngle))
+            val moteColor = when (idx % 3) {
+                0 -> gradStartColor
+                1 -> gradMidColor
+                else -> gradEndColor
+            }
+            drawCircle(
+                color = moteColor.copy(alpha = (shimmer * (0.45f + energy * 0.55f)).coerceAtMost(0.42f)),
+                radius = (2.2f + (idx % 3) * 1.4f),
+                center = moteCenter
+            )
+        }
+
         // Subtle UHD caustic light horizon arc
         val arcPath = Path()
         val steps = 64
@@ -162,6 +183,31 @@ fun SarahUhdAmbientBackdrop(
             ),
             style = Stroke(width = 1.5f, cap = StrokeCap.Round)
         )
+
+        // Touch-reactive luminous shockwave ripple across the ambient surface
+        if (rippleCenter != null && rippleProgress < 0.99f) {
+            val fade = (1f - rippleProgress).coerceIn(0f, 1f)
+            val radius = (maxDim * 0.42f * rippleProgress).coerceAtLeast(18f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        gradStartColor.copy(alpha = 0.22f * fade),
+                        gradEndColor.copy(alpha = 0.10f * fade),
+                        Color.Transparent
+                    ),
+                    center = rippleCenter,
+                    radius = radius
+                ),
+                center = rippleCenter,
+                radius = radius
+            )
+            drawCircle(
+                color = gradStartColor.copy(alpha = 0.36f * fade),
+                radius = radius * 0.72f,
+                center = rippleCenter,
+                style = Stroke(width = (2.5f * fade).coerceAtLeast(0.8f))
+            )
+        }
     }
 }
 

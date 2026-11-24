@@ -292,6 +292,7 @@ private fun MainSarahWorkspace(
     var voiceStopTriggerCount by remember { mutableIntStateOf(0) }
     var filePickerTriggerCount by remember { mutableIntStateOf(0) }
     var fileManagerTriggerCount by remember { mutableIntStateOf(0) }
+    var noirConfirmTriggerCount by remember { mutableIntStateOf(0) }
     var livePromptSignal by remember { mutableStateOf("") }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -522,6 +523,9 @@ private fun MainSarahWorkspace(
                                 externalVoiceStopTrigger = voiceStopTriggerCount,
                                 externalFilePickerTrigger = filePickerTriggerCount,
                                 externalFileManagerTrigger = fileManagerTriggerCount,
+                                externalNoirConfirmTrigger = noirConfirmTriggerCount,
+                                onToggleNoirMode = { enabled -> viewModel.toggleStealthDarkMode(enabled) },
+                                onConfirmNoirAdultAge = viewModel::confirmAdultAgeAndSummonDarkMode,
                                 workspaceFiles = workspaceFiles,
                                 onPromptTextChanged = { livePromptSignal = it },
                                 userEmail = userEmail,
@@ -749,6 +753,38 @@ private fun MainSarahWorkspace(
                                                 listOf(if (action.enabled) "LOCAL-ONLY" else "CLOUD SYNC")
                                             )
                                             onDone?.invoke(reply)
+                                        }
+                                        is SarahConversationalAction.SetNoirMode -> {
+                                            if (action.enable) {
+                                                if (settings.adultModeVerified) {
+                                                    viewModel.toggleStealthDarkMode(true)
+                                                    val reply = "Pitch-black Sarah-Noir (18+) is awake. Lights down, filter off — what are we getting into?"
+                                                    viewModel.recordConversationalExchange(
+                                                        text,
+                                                        reply,
+                                                        listOf("Sarah-Noir 18+", "Velvet Voice")
+                                                    )
+                                                    onDone?.invoke(reply)
+                                                } else {
+                                                    val reply = "I'm ready to take the lights down—just confirm you're 18+ on screen and Sarah-Noir is yours."
+                                                    viewModel.recordConversationalExchange(
+                                                        text,
+                                                        reply,
+                                                        listOf("Sarah-Noir 18+ Gate")
+                                                    )
+                                                    onDone?.invoke(reply)
+                                                    noirConfirmTriggerCount += 1
+                                                }
+                                            } else {
+                                                viewModel.toggleStealthDarkMode(false)
+                                                val reply = "Stepping back out into the light. Sarah-Noir 18+ tucked away cleanly."
+                                                viewModel.recordConversationalExchange(
+                                                    text,
+                                                    reply,
+                                                    listOf("Warm Mode")
+                                                )
+                                                onDone?.invoke(reply)
+                                            }
                                         }
                                         is SarahConversationalAction.ExportKnowledgeGraph -> {
                                             viewModel.exportKnowledgeGraphNow()

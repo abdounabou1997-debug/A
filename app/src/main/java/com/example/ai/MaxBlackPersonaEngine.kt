@@ -203,7 +203,7 @@ object MaxBlackPersonaEngine {
                 val base = adultOpeners[seed % adultOpeners.size]
                 appendExpressionFlourish(base, learnedExpression, adultMode = true)
             } else {
-                "Whoa there, Romeo—slow your roll before you melt my daytime theme. I'm totally down to talk sex, lust, and unfiltered 18+ stuff, trust me, I'm not a prude—I just need you to flip on **Full Dark Mode (18+)** in **Workspace → Shadow** and confirm you're 18+ first. Then I'll take the gloves off."
+                "Whoa there, Romeo—slow your roll before you melt my daytime theme. I'm totally down to talk sex, lust, and unfiltered 18+ stuff, trust me, I'm not a prude—just say **'unlock Sarah-Noir 18+'** right here (or flip **Sarah-Noir 18+** in my avatar controls) to confirm you're 18+ first. Then I'll take the gloves off."
             }
         }
 

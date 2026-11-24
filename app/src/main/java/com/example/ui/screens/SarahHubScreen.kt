@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -28,6 +30,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +70,9 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hub
@@ -104,15 +111,22 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -123,6 +137,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
 import com.example.ai.AcousticBargeInMonitor
 import com.example.ai.CameraVisionPipeline
@@ -251,9 +266,14 @@ fun SarahHubScreen(
     latencyHistoryMs: List<Float> = emptyList(),
     predictiveSuggestions: List<PredictiveActionSuggestion> = emptyList(),
     onPredictiveSuggestionClick: (PredictiveActionSuggestion) -> Unit = {},
-    acousticBargeInMonitor: AcousticBargeInMonitor? = null
+    acousticBargeInMonitor: AcousticBargeInMonitor? = null,
+    externalNoirConfirmTrigger: Int = 0,
+    onToggleNoirMode: (Boolean) -> Unit = {},
+    onConfirmNoirAdultAge: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     var inputText by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showVoiceModal by remember { mutableStateOf(false) }
@@ -261,9 +281,18 @@ fun SarahHubScreen(
     var showSandboxTerminalDrawer by remember { mutableStateOf(false) }
     var showSandboxFileManager by remember { mutableStateOf(false) }
     var showEscapeHatchSheet by remember { mutableStateOf(false) }
+    var showNoirAgeConfirmDialog by remember { mutableStateOf(false) }
     var handsFreeVoiceEnabled by remember { mutableStateOf(true) }
     var permissionNotice by remember { mutableStateOf<String?>(null) }
     var pendingExportArtifact by remember { mutableStateOf<SarahFileArtifact?>(null) }
+    var backdropRippleOrigin by remember { mutableStateOf<Offset?>(null) }
+    val backdropRippleProgress = remember { Animatable(1f) }
+
+    LaunchedEffect(externalNoirConfirmTrigger) {
+        if (externalNoirConfirmTrigger > 0) {
+            showNoirAgeConfirmDialog = true
+        }
+    }
 
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size, streamingText) {
@@ -438,13 +467,28 @@ fun SarahHubScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        // Ultra-HD Dynamic Living Ambient Backdrop
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    backdropRippleOrigin = down.position
+                    scope.launch {
+                        backdropRippleProgress.snapTo(0f)
+                        backdropRippleProgress.animateTo(1f, tween(durationMillis = 680, easing = FastOutSlowInEasing))
+                    }
+                }
+            }
+    ) {
+        // Ultra-HD Dynamic Living Ambient Backdrop with interactive touch ripples
         SarahUhdAmbientBackdrop(
             atmosphere = atmosphere,
             isListening = isActivelyListening,
             isGenerating = isGenerating,
             voiceRmsDb = voiceState.rmsDb,
+            rippleCenter = backdropRippleOrigin,
+            rippleProgress = backdropRippleProgress.value,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -722,7 +766,7 @@ fun SarahHubScreen(
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
-                                        text = "Ask anything, touch the orb to speak, summon the Stage, or drop any file.",
+                                        text = "Say anything. Discover what I can do.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center
@@ -869,36 +913,7 @@ fun SarahHubScreen(
                 }
             }
 
-            // Minimal quick-start suggestions (only when conversation is fresh and stage isn't expanded)
-            AnimatedVisibility(
-                visible = messages.size <= 2 && !isGenerating && !stageState.isExpanded,
-                enter = fadeIn(tween(220)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
-                exit = fadeOut(tween(160)) + shrinkVertically()
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    listOf(
-                        "Set a 5 min timer",
-                        "Hardware diagnostics",
-                        "What have you learned?",
-                        "Generate a PDF summary"
-                    ).forEach { prompt ->
-                        WarmActionChip(
-                            label = prompt,
-                            accentColor = atmosphere.accentPrimary,
-                            onClick = {
-                                onPromptTextChanged(prompt)
-                                onSendMessage(prompt, null, false, null)
-                            }
-                        )
-                    }
-                }
-            }
+            // Keep fresh conversation uncluttered: capabilities & skills emerge naturally as the user interacts with Sarah.
 
             // Collapsible Sandboxed Local Terminal Quick-Launch Drawer
             AnimatedVisibility(
@@ -1237,16 +1252,17 @@ fun SarahHubScreen(
                         }
                     }
 
-                    // Subtle quiet tool strip for Camera, Photo, Terminal (minimal visual weight, full accessibility)
+                    // Whisper-quiet subtle tool strip (muted glass tints that awaken on interaction)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                                 if (granted) showCameraModal = true else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             },
@@ -1257,13 +1273,14 @@ fun SarahHubScreen(
                             Icon(
                                 Icons.Rounded.CameraAlt,
                                 contentDescription = "Camera Vision",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier.size(19.dp)
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
                         IconButton(
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
                             modifier = Modifier
@@ -1273,13 +1290,16 @@ fun SarahHubScreen(
                             Icon(
                                 Icons.Rounded.PhotoLibrary,
                                 contentDescription = "Pick Photo",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier.size(19.dp)
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
                         IconButton(
-                            onClick = { showSandboxTerminalDrawer = !showSandboxTerminalDrawer },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showSandboxTerminalDrawer = !showSandboxTerminalDrawer
+                            },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("chat_sandbox_terminal_toggle")
@@ -1287,13 +1307,14 @@ fun SarahHubScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Terminal,
                                 contentDescription = "Sandboxed Local Terminal",
-                                tint = if (showSandboxTerminalDrawer) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier.size(19.dp)
+                                tint = if (showSandboxTerminalDrawer) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
                         IconButton(
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onRefreshSandboxFiles()
                                 showSandboxFileManager = true
                             },
@@ -1304,13 +1325,16 @@ fun SarahHubScreen(
                             Icon(
                                 imageVector = Icons.Rounded.FolderOpen,
                                 contentDescription = "Sandbox File Manager",
-                                tint = if (showSandboxFileManager) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier.size(19.dp)
+                                tint = if (showSandboxFileManager) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
 
                         IconButton(
-                            onClick = onOpenControllerHub,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenControllerHub()
+                            },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("open_controller_hub_button")
@@ -1425,6 +1449,14 @@ fun SarahHubScreen(
             atmosphere = atmosphere,
             clarityMode = stageState.clarityMode,
             onToggleLocalOnly = { enabled -> onStageUiEvent(UiEvent.ToggleLocalOnly(enabled)) },
+            onToggleNoirMode = { enabled ->
+                if (enabled && !settings.adultModeVerified) {
+                    showEscapeHatchSheet = false
+                    showNoirAgeConfirmDialog = true
+                } else {
+                    onToggleNoirMode(enabled)
+                }
+            },
             onSetSassLevel = { level -> onStageUiEvent(UiEvent.SetSassLevel(level)) },
             onSelectClarityMode = { mode -> onStageUiEvent(UiEvent.SetClarityMode(mode)) },
             onOpenStageScene = { scene ->
@@ -1444,6 +1476,105 @@ fun SarahHubScreen(
             onDismiss = { showEscapeHatchSheet = false }
         )
     }
+
+    if (showNoirAgeConfirmDialog) {
+        SarahNoirAgeConfirmDialog(
+            atmosphere = atmosphere,
+            onConfirm18Plus = {
+                showNoirAgeConfirmDialog = false
+                onConfirmNoirAdultAge()
+            },
+            onDismiss = { showNoirAgeConfirmDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun SarahNoirAgeConfirmDialog(
+    atmosphere: SarahAtmosphere,
+    onConfirm18Plus: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = ComposeColor(0xFF0A060B),
+            border = BorderStroke(
+                width = 1.4.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        ComposeColor(0xFFFF3D6E).copy(alpha = 0.85f),
+                        atmosphere.accentTertiary.copy(alpha = 0.55f)
+                    )
+                )
+            ),
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 440.dp)
+                .testTag("sarah_noir_age_confirm_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DarkMode,
+                        contentDescription = null,
+                        tint = ComposeColor(0xFFFF3D6E)
+                    )
+                    Text(
+                        text = "Sarah-Noir • 18+",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = ComposeColor(0xFFFFE4EC)
+                    )
+                }
+                Text(
+                    text = "Entering Pitch-Black Obsidian lowers Sarah's voice into her husky velvet alto, transforms the theme into Noir Velvet, and unlocks unfiltered 18+ banter.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ComposeColor(0xFFD6C2CE)
+                )
+                Text(
+                    text = "Please confirm you are 18 years or older before unlocking Sarah-Noir.",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ComposeColor(0xFFFF7A9E)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Text("Stay Light")
+                    }
+                    Button(
+                        onClick = onConfirm18Plus,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ComposeColor(0xFFFF3D6E),
+                            contentColor = ComposeColor(0xFF0A060B)
+                        ),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("noir_confirm_18_button")
+                    ) {
+                        Text("I am 18+ • Enter Noir", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1457,6 +1588,7 @@ private fun SarahEscapeHatchDialog(
     atmosphere: SarahAtmosphere,
     clarityMode: CognitiveClarityMode = CognitiveClarityMode.MAX_DEADPAN,
     onToggleLocalOnly: (Boolean) -> Unit,
+    onToggleNoirMode: (Boolean) -> Unit = {},
     onSetSassLevel: (Int) -> Unit,
     onSelectClarityMode: (CognitiveClarityMode) -> Unit = {},
     onOpenStageScene: (SceneType) -> Unit,
@@ -1465,6 +1597,8 @@ private fun SarahEscapeHatchDialog(
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var showHiddenStageTools by remember { mutableStateOf(false) }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1535,13 +1669,13 @@ private fun SarahEscapeHatchDialog(
                                     tint = if (networkGate.localOnlyEnabled) EmeraldHealthy else AmberSecondary,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Text("Local-Only Privacy (NetworkGate)", style = MaterialTheme.typography.titleSmall)
+                                Text("Local-Only Privacy", style = MaterialTheme.typography.titleSmall)
                             }
                             Text(
                                 text = if (networkGate.localOnlyEnabled) {
                                     "0 bytes transmitted today • Blocked: ${networkGate.blockedRequestsCount}"
                                 } else {
-                                    "Hybrid Sync active • Sent today: ${networkGate.totalBytesSentToday} B"
+                                    "Hybrid active • Sent today: ${networkGate.totalBytesSentToday} B"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1555,10 +1689,55 @@ private fun SarahEscapeHatchDialog(
                     }
                 }
 
+                // Sarah-Noir 18+ Velvet Toggle
+                val noirCrimson = ComposeColor(0xFFFF3D6E)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (settings.stealthDarkMode) ComposeColor(0xFF140812) else atmosphere.surfaceElevated,
+                    border = BorderStroke(1.dp, if (settings.stealthDarkMode) noirCrimson.copy(alpha = 0.72f) else atmosphere.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DarkMode,
+                                    contentDescription = null,
+                                    tint = if (settings.stealthDarkMode) noirCrimson else atmosphere.accentPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text("Sarah-Noir (18+)", style = MaterialTheme.typography.titleSmall)
+                            }
+                            Text(
+                                text = if (settings.stealthDarkMode && settings.adultModeVerified) {
+                                    "Pitch-Black Obsidian • Husky 18+ Velvet candor active"
+                                } else {
+                                    "Pitch-black theme & unfiltered 18+ husky cadence"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.stealthDarkMode && settings.adultModeVerified,
+                            onCheckedChange = onToggleNoirMode,
+                            modifier = Modifier.testTag("escape_hatch_noir_18_switch")
+                        )
+                    }
+                }
+
                 // Sass Level 0..3 Slider
                 Column {
                     Text(
-                        text = "Sass Mode Intensity: ${settings.sassLevel}/3 (${if (settings.sassLevel == 0) "Plain Warm" else "Max Deadpan"})",
+                        text = "Wit & Cadence: ${settings.sassLevel}/3 (${if (settings.sassLevel == 0) "Plain Warm" else "Max Deadpan"})",
                         style = MaterialTheme.typography.labelLarge
                     )
                     Slider(
@@ -1573,7 +1752,7 @@ private fun SarahEscapeHatchDialog(
                 // Neuro-Adaptive & Cultural Clarity Modes
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Human Clarity Mode: ${clarityMode.label}",
+                        text = "Clarity Style: ${clarityMode.label}",
                         style = MaterialTheme.typography.labelMedium,
                         color = atmosphere.accentPrimary
                     )
@@ -1605,70 +1784,97 @@ private fun SarahEscapeHatchDialog(
                     }
                 }
 
-                // Thermal & Stage Shortcuts
-                StatusPill(
-                    label = "Governor: ${thermalState.compactSummary()}",
-                    color = if (thermalState.severity >= ThermalSeverity.SEVERE) MaterialTheme.colorScheme.error else CyanTertiary
-                )
-
-                Text(
-                    text = "Stage Workspaces (In-Hub)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = atmosphere.accentPrimary
-                )
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                // Progressive disclosure: hidden Stage workspaces & diagnostics stay tucked away until requested
+                Surface(
+                    onClick = { showHiddenStageTools = !showHiddenStageTools },
+                    shape = RoundedCornerShape(14.dp),
+                    color = atmosphere.surfaceElevated.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, atmosphere.border.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    listOf(
-                        Triple(SceneType.TERMINAL, "Terminal", Icons.Rounded.Terminal),
-                        Triple(SceneType.MEMORY_MAP, "Memory & KG", Icons.Rounded.Psychology),
-                        Triple(SceneType.GITHUB, "GitHub", Icons.Rounded.Code),
-                        Triple(SceneType.WEB_RESEARCH, "Web", Icons.Rounded.Language),
-                        Triple(SceneType.FILES, "Files", Icons.Rounded.FolderOpen),
-                        Triple(SceneType.TABLE_CHART, "Society", Icons.Rounded.AutoAwesome)
-                    ).forEach { (scene, label, icon) ->
-                        OutlinedButton(
-                            onClick = { onOpenStageScene(scene) },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("escape_hatch_scene_${scene.id}")
-                        ) {
-                            Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(label)
-                        }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Peek Under the Hood",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Icon(
+                            imageVector = if (showHiddenStageTools) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Toggle hidden Stage tools",
+                            tint = atmosphere.accentPrimary
+                        )
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                AnimatedVisibility(
+                    visible = showHiddenStageTools,
+                    enter = fadeIn(tween(180)) + expandVertically(),
+                    exit = fadeOut(tween(140)) + shrinkVertically()
                 ) {
-                    Button(
-                        onClick = onRunBenchmark,
-                        colors = ButtonDefaults.buttonColors(containerColor = atmosphere.accentPrimary),
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("escape_hatch_diagnostics_button")
-                    ) {
-                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Run Bench")
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenStageScene(SceneType.LEARNED) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .testTag("escape_hatch_learned_button")
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Learned")
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatusPill(
+                            label = "Governor: ${thermalState.compactSummary()}",
+                            color = if (thermalState.severity >= ThermalSeverity.SEVERE) MaterialTheme.colorScheme.error else CyanTertiary
+                        )
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            listOf(
+                                Triple(SceneType.TERMINAL, "Terminal", Icons.Rounded.Terminal),
+                                Triple(SceneType.MEMORY_MAP, "Memory & KG", Icons.Rounded.Psychology),
+                                Triple(SceneType.GITHUB, "GitHub", Icons.Rounded.Code),
+                                Triple(SceneType.WEB_RESEARCH, "Web", Icons.Rounded.Language),
+                                Triple(SceneType.FILES, "Files", Icons.Rounded.FolderOpen),
+                                Triple(SceneType.TABLE_CHART, "Society", Icons.Rounded.AutoAwesome)
+                            ).forEach { (scene, label, icon) ->
+                                OutlinedButton(
+                                    onClick = { onOpenStageScene(scene) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("escape_hatch_scene_${scene.id}")
+                                ) {
+                                    Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(label)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onRunBenchmark,
+                                colors = ButtonDefaults.buttonColors(containerColor = atmosphere.accentPrimary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("escape_hatch_diagnostics_button")
+                            ) {
+                                Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Run Bench")
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenStageScene(SceneType.LEARNED) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("escape_hatch_learned_button")
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Learned")
+                            }
+                        }
                     }
                 }
 

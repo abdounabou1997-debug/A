@@ -19,6 +19,7 @@ sealed class SarahConversationalAction {
     data object OpenAdmin : SarahConversationalAction()
     data class SwitchContextMode(val mode: PersonalityContextMode) : SarahConversationalAction()
     data class SetLocalOnlyMode(val enabled: Boolean) : SarahConversationalAction()
+    data class SetNoirMode(val enable: Boolean) : SarahConversationalAction()
     data object ExportKnowledgeGraph : SarahConversationalAction()
     data object ShareLastResponse : SarahConversationalAction()
     data object SignOut : SarahConversationalAction()
@@ -102,6 +103,35 @@ object SarahConversationalRouter {
         }
         if (lower.contains("enable cloud sync") || lower.contains("turn on cloud sync")) {
             return SarahConversationalAction.SetLocalOnlyMode(enabled = false)
+        }
+
+        // 3.2 Sarah-Noir 18+ Stealth / Unfiltered Mode
+        if (
+            lower.contains("exit noir") ||
+            lower.contains("leave noir") ||
+            lower.contains("turn off noir") ||
+            lower.contains("disable noir") ||
+            lower.contains("turn off 18+") ||
+            lower.contains("disable 18+") ||
+            lower.contains("exit shadow") ||
+            lower.contains("turn off dark mode 18")
+        ) {
+            return SarahConversationalAction.SetNoirMode(enable = false)
+        }
+        if (
+            lower.contains("sarah noir") ||
+            lower.contains("sarah-noir") ||
+            lower.contains("noir mode") ||
+            lower.contains("dark mode 18") ||
+            lower.contains("18+ mode") ||
+            lower.contains("unlock 18+") ||
+            lower.contains("enter noir") ||
+            lower.contains("enable noir") ||
+            lower.contains("turn on noir") ||
+            lower.contains("shadow sarah") ||
+            lower.contains("shadow mode")
+        ) {
+            return SarahConversationalAction.SetNoirMode(enable = true)
         }
 
         // 3.5 Quantum Thinking Speed / Strength / Balanced Performance Profile

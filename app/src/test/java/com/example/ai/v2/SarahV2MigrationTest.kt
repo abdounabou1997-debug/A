@@ -7,6 +7,7 @@ import android.provider.AlarmClock
 import android.provider.CalendarContract
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -20,6 +21,8 @@ import com.example.ai.CognitiveExpert
 import com.example.ai.KnowledgeTriple
 import com.example.ai.PersonalityContextMode
 import com.example.ai.SarahChatMessage
+import com.example.ai.SarahConversationalAction
+import com.example.ai.SarahConversationalRouter
 import com.example.ai.SarahModelInstaller
 import com.example.ai.SarahNeuralEngine
 import com.example.core.security.SarahCryptoManager
@@ -761,5 +764,97 @@ class SarahV2MigrationTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("stage_energy_footprint_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun sarahConversationalRouter_detectsSarahNoir18PlusEnableAndExit() {
+        val unlockAction = SarahConversationalRouter.detectAction("Hey Sarah, unlock Sarah-Noir 18+ mode")
+        assertEquals(SarahConversationalAction.SetNoirMode(enable = true), unlockAction)
+
+        val shadowAction = SarahConversationalRouter.detectAction("enter noir mode")
+        assertEquals(SarahConversationalAction.SetNoirMode(enable = true), shadowAction)
+
+        val exitAction = SarahConversationalRouter.detectAction("exit noir mode please")
+        assertEquals(SarahConversationalAction.SetNoirMode(enable = false), exitAction)
+    }
+
+    @Test
+    fun authScreen_minimalPortal_hidesTechnicalSpoilersAndShowsMysteryWhispers() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(
+                context,
+                FirebaseOptions.Builder()
+                    .setApplicationId("com.aistudio.sarahai.kqzxvm")
+                    .setProjectId("demo-no-project")
+                    .setApiKey("fake-api-key")
+                    .build()
+            )
+        }
+
+        composeRule.setContent {
+            SarahTheme {
+                AuthScreen(onAuthSuccess = {})
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("SARAH AI").assertIsDisplayed()
+        composeRule.onNodeWithText("One voice. Everything else is a surprise.").assertIsDisplayed()
+        composeRule.onNodeWithTag("sarah_v2_portal_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+
+        // Ensure technical capability spoilers are absent from first impression
+        assertTrue(composeRule.onAllNodes(hasText("3-Lane Reflex + Deep Mind", substring = true)).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodes(hasText("SceneDirector", substring = true)).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodes(hasText("AES-256-GCM", substring = true)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun sarahHubScreen_surpriseDiscoveryHidesStarterSpoilers_andEscapeHatchOpensNoir18Gate() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        var adultConfirmed = false
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahHubScreen(
+                    messages = emptyList(),
+                    isGenerating = false,
+                    streamingText = "",
+                    activeTraces = emptyList(),
+                    modelMetrics = null,
+                    isOnline = true,
+                    unreadNoticesCount = 0,
+                    settings = SarahSettingsState(
+                        localOnlyMode = false,
+                        sassLevel = 2,
+                        stealthDarkMode = false,
+                        adultModeVerified = false
+                    ),
+                    onSendMessage = { _, _, _, _ -> },
+                    onFeedback = { _, _ -> },
+                    onToggleVoiceAutoSpeak = {},
+                    onOpenNotices = {},
+                    thermalState = governor.state.value,
+                    onConfirmNoirAdultAge = { adultConfirmed = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Say anything. Discover what I can do.").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodes(hasText("Set a 5 min timer", substring = true)).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodes(hasText("Hardware diagnostics", substring = true)).fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithTag("sarah_escape_hatch_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("escape_hatch_noir_18_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sarah_noir_age_confirm_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("noir_confirm_18_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(adultConfirmed)
     }
 }
