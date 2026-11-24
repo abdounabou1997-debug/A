@@ -1,6 +1,10 @@
 package com.example.ai.v2
 
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.provider.AlarmClock
+import android.provider.CalendarContract
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -10,6 +14,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AcousticBargeInMonitor
+import com.example.ai.BatteryPowerSnapshot
 import com.example.ai.CognitiveExpert
 import com.example.ai.KnowledgeTriple
 import com.example.ai.PersonalityContextMode
@@ -484,5 +490,276 @@ class SarahV2MigrationTest {
         composeRule.onNodeWithTag("horizon_chip_open_kg").performClick()
         composeRule.waitForIdle()
         assertEquals("open_kg", clickedId)
+    }
+
+    @Test
+    fun futureSocietyEngine_enforcesZeroBytesInLocalOnly_tracksEnergy_andBuildsProvenance() = runBlocking {
+        val gate = NetworkGate.shared
+        gate.resetForTests()
+        gate.setLocalOnly(true)
+
+        val brain = SarahGeminiHybridBrain(gate)
+        val engine = FutureSocietyEngine(brain, gate)
+        val thermal = ThermalGovernanceState(severity = ThermalSeverity.NOMINAL, batteryPercent = 82, batteryTempC = 32f)
+        val energy = engine.recordTurnEnergy(
+            lane = InferenceLane.LANE_0_REFLEX,
+            usedCloudGemini = false,
+            latencyMs = 14L,
+            batterySnapshot = BatteryPowerSnapshot(hardwarePowerMw = 1200f),
+            thermalState = thermal
+        )
+        assertTrue(energy.estimatedTurnMilliWattHours > 0f)
+        assertEquals(100, energy.localReflexSharePercent)
+
+        val receipt = engine.buildProvenanceReceipt(
+            prompt = "Check battery repair sustainability",
+            expert = CognitiveExpert.MEMORY_RECALL,
+            memorySourcesCount = 2,
+            kgFactsCount = 1,
+            usedCloudModel = null,
+            replyText = "Replace battery cell before upgrading."
+        )
+        assertEquals(12, receipt.artifactHashShort.length)
+        assertTrue(receipt.processingMode.contains("0B Local"))
+
+        FutureSocietyDomain.entries.forEach { domain ->
+            val report = engine.runSocietyBrief(
+                domain = domain,
+                inputText = "Shocking guaranteed secret cure viral without citation",
+                isOnline = true,
+                kgFacts = listOf(KnowledgeTriple("Battery", "is", "replaceable", 0.9f)),
+                thermalState = thermal
+            )
+            assertTrue(report.headline.isNotBlank())
+            assertTrue(report.verdict.isNotBlank())
+            assertTrue(report.actionSteps.isNotEmpty())
+            assertEquals("On-Device Deterministic (0B Local)", report.poweredBy)
+        }
+        assertEquals(0L, gate.snapshot.value.totalBytesSentToday)
+    }
+
+    @Test
+    fun sarahToolExecutor_buildsAndroidSystemIntents_andCopiesToClipboard() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(18 to 30, SarahToolExecutor.parseTimeOfDay("6:30 pm"))
+        assertEquals(0 to 5, SarahToolExecutor.parseTimeOfDay("12:05 am"))
+
+        fun call(json: String) = (SarahToolRegistry.validateJsonCall(json) as ToolValidationResult.Valid).call
+
+        val alarmOutcome = SarahToolExecutor.executeSystemTool(
+            context,
+            call("""{"tool":"set_alarm","args":{"time":"06:30 pm","label":"Workout"}}""")
+        )
+        assertEquals(AlarmClock.ACTION_SET_ALARM, alarmOutcome.androidIntent?.action)
+        assertEquals(18, alarmOutcome.androidIntent?.getIntExtra(AlarmClock.EXTRA_HOUR, -1))
+        assertEquals(30, alarmOutcome.androidIntent?.getIntExtra(AlarmClock.EXTRA_MINUTES, -1))
+
+        val timerOutcome = SarahToolExecutor.executeSystemTool(
+            context,
+            call("""{"tool":"set_timer","args":{"seconds":"180","label":"Tea"}}""")
+        )
+        assertEquals(AlarmClock.ACTION_SET_TIMER, timerOutcome.androidIntent?.action)
+        assertEquals(180, timerOutcome.androidIntent?.getIntExtra(AlarmClock.EXTRA_LENGTH, -1))
+
+        val dialOutcome = SarahToolExecutor.executeSystemTool(
+            context,
+            call("""{"tool":"dial","args":{"contact":"+15551234567"}}""")
+        )
+        assertEquals(Intent.ACTION_DIAL, dialOutcome.androidIntent?.action)
+
+        val smsOutcome = SarahToolExecutor.executeSystemTool(
+            context,
+            call("""{"tool":"draft_message","args":{"to":"5550199","body":"On my way","channel":"SMS"}}""")
+        )
+        assertEquals(Intent.ACTION_SENDTO, smsOutcome.androidIntent?.action)
+        assertEquals("On my way", smsOutcome.androidIntent?.getStringExtra("sms_body"))
+
+        val calOutcome = SarahToolExecutor.executeSystemTool(
+            context,
+            call("""{"tool":"create_event","args":{"title":"Design Sync","when":"today 4pm","location":"Studio"}}""")
+        )
+        assertEquals(Intent.ACTION_INSERT, calOutcome.androidIntent?.action)
+        assertEquals("Design Sync", calOutcome.androidIntent?.getStringExtra(CalendarContract.Events.TITLE))
+
+        val copyOutcome = SarahToolExecutor.executeSystemTool(
+            context,
+            ValidatedToolCall(
+                tool = RegisteredTool("clipboard_copy", ToolPermissionTier.TIER_A_AUTO, listOf("text"), emptyList(), SceneType.ORB, "Copy"),
+                args = mapOf("text" to "hello-sarah"),
+                rawJson = "{}"
+            )
+        )
+        assertTrue(copyOutcome.summary.contains("11 characters"))
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals("hello-sarah", cm.primaryClip?.getItemAt(0)?.text?.toString())
+    }
+
+    @Test
+    fun acousticBargeInMonitor_triggersOnlyOnSustainedSpeechWhileSarahIsSpeaking() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val monitor = AcousticBargeInMonitor(
+            context = context,
+            energyThresholdDb = -18f,
+            requiredConsecutiveFrames = 3
+        )
+        var interruptions = 0
+
+        assertFalse(monitor.evaluateEnergySample(-8f, isSarahSpeaking = false) { interruptions += 1 })
+        assertEquals(0, interruptions)
+
+        assertFalse(monitor.evaluateEnergySample(-12f, isSarahSpeaking = true) { interruptions += 1 })
+        assertFalse(monitor.evaluateEnergySample(-11f, isSarahSpeaking = true) { interruptions += 1 })
+        assertTrue(monitor.evaluateEnergySample(-10f, isSarahSpeaking = true) { interruptions += 1 })
+        assertEquals(1, interruptions)
+        assertEquals(1, monitor.state.value.bargeInTriggeredCount)
+    }
+
+    @Test
+    fun sarahStageHost_rendersFutureSocietyStudio_energyCard_andCodeInspector() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        val director = SceneDirector()
+        director.open(SceneRequest(SceneType.TABLE_CHART, title = "Future Society Studio"))
+        var selectedClarity: CognitiveClarityMode? = null
+        var triggeredDomain: FutureSocietyDomain? = null
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahStageHost(
+                    stageState = director.state.value,
+                    thermalState = governor.state.value,
+                    networkGate = NetworkGateSnapshot(localOnlyEnabled = true),
+                    settings = SarahSettingsState(localOnlyMode = true, sassLevel = 2),
+                    benchReport = null,
+                    isRunningBench = false,
+                    atmosphere = SarahAtmospherePresets.WarmHearth,
+                    onUiEvent = { ev ->
+                        when (ev) {
+                            is UiEvent.SetClarityMode -> selectedClarity = ev.mode
+                            is UiEvent.RunFutureSocietyBrief -> triggeredDomain = ev.domain
+                            else -> Unit
+                        }
+                    },
+                    onLaunchSkillSurface = {},
+                    onShareText = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stage_future_society_studio").assertIsDisplayed()
+        composeRule.onNodeWithTag("stage_clarity_neuro_clear").performClick()
+        composeRule.onNodeWithTag("stage_society_run_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(CognitiveClarityMode.NEURO_CLEAR_PLAIN, selectedClarity)
+        assertEquals(FutureSocietyDomain.TRUTH_SHIELD, triggeredDomain)
+    }
+
+    @Test
+    fun sarahHubScreen_rendersMarkdownCodeFence_andStageEnergyCodeCards() {
+        val assistantWithCode = SarahChatMessage(
+            id = "code-msg-1",
+            text = "## Quick Snippet\n```kotlin\nprintln(\"Sarah AI\")\n```",
+            isUser = false,
+            provenanceTag = "SHA256 #A1B2C3D4"
+        )
+        val conversation = listOf(
+            SarahChatMessage(id = "u1", text = "Show snippet", isUser = true),
+            SarahChatMessage(id = "a1", text = "Here you go.", isUser = false),
+            assistantWithCode
+        )
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahHubScreen(
+                    messages = conversation,
+                    isGenerating = false,
+                    streamingText = "",
+                    activeTraces = emptyList(),
+                    modelMetrics = null,
+                    isOnline = true,
+                    unreadNoticesCount = 0,
+                    settings = SarahSettingsState(localOnlyMode = false, sassLevel = 2),
+                    onSendMessage = { _, _, _, _ -> },
+                    onFeedback = { _, _ -> },
+                    onToggleVoiceAutoSpeak = {},
+                    onOpenNotices = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rich_code_block_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("copy_code_block_1").assertIsDisplayed()
+    }
+
+    @Test
+    fun sarahStageHost_diagnosticsAndCodeScenesRenderEnergyAndSnippetCards() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        val director = SceneDirector()
+        director.updateEnergyFootprint(
+            EnergyFootprintSnapshot(
+                estimatedTurnMilliWattHours = 0.24f,
+                sessionTotalMilliWattHours = 1.40f,
+                localReflexSharePercent = 85,
+                thermalBudgetLabel = "80% • 31.0°C (Nominal)",
+                sustainabilityGuidance = "Balanced hybrid efficiency"
+            )
+        )
+        director.openCodeSnippet("kotlin", "fun greet() = \"Hello\"")
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahStageHost(
+                    stageState = director.state.value,
+                    thermalState = governor.state.value,
+                    networkGate = NetworkGateSnapshot(localOnlyEnabled = true),
+                    settings = SarahSettingsState(localOnlyMode = true, sassLevel = 2),
+                    benchReport = null,
+                    isRunningBench = false,
+                    atmosphere = SarahAtmospherePresets.WarmHearth,
+                    onUiEvent = {},
+                    onLaunchSkillSurface = {},
+                    onShareText = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stage_inspected_snippet_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun sarahStageHost_diagnosticsSceneRendersEnergyCard() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        val director = SceneDirector()
+        director.updateEnergyFootprint(
+            EnergyFootprintSnapshot(
+                estimatedTurnMilliWattHours = 0.24f,
+                sessionTotalMilliWattHours = 1.40f,
+                localReflexSharePercent = 85,
+                thermalBudgetLabel = "80% • 31.0°C (Nominal)",
+                sustainabilityGuidance = "Balanced hybrid efficiency"
+            )
+        )
+        director.open(SceneRequest(SceneType.DIAGNOSTICS, title = "Hardware & Bench"))
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahStageHost(
+                    stageState = director.state.value,
+                    thermalState = governor.state.value,
+                    networkGate = NetworkGateSnapshot(localOnlyEnabled = true),
+                    settings = SarahSettingsState(localOnlyMode = true, sassLevel = 2),
+                    benchReport = null,
+                    isRunningBench = false,
+                    atmosphere = SarahAtmospherePresets.WarmHearth,
+                    onUiEvent = {},
+                    onLaunchSkillSurface = {},
+                    onShareText = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stage_energy_footprint_card").assertIsDisplayed()
     }
 }

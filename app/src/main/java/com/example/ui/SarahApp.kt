@@ -4,8 +4,12 @@ import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.ImageDecoder
 import android.os.Build
+import android.provider.MediaStore
 import android.widget.Toast
+import com.example.IncomingLaunchRequest
+import com.example.MainActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -122,7 +126,10 @@ enum class SarahSkillOverlay(
 }
 
 @Composable
-fun AppNavigation() {
+fun AppNavigation(
+    launchRequest: IncomingLaunchRequest? = null,
+    onConsumeLaunchRequest: () -> Unit = {}
+) {
     val auth = remember { Firebase.auth }
     var currentUser by remember { mutableStateOf<FirebaseUser?>(auth.currentUser) }
 
@@ -154,7 +161,9 @@ fun AppNavigation() {
                 MainSarahWorkspace(
                     currentUserId = activeUid,
                     userEmail = user.email,
-                    userDisplayName = user.displayName
+                    userDisplayName = user.displayName,
+                    launchRequest = launchRequest,
+                    onConsumeLaunchRequest = onConsumeLaunchRequest
                 )
             }
         }
@@ -165,7 +174,9 @@ fun AppNavigation() {
 private fun MainSarahWorkspace(
     currentUserId: String,
     userEmail: String?,
-    userDisplayName: String? = null
+    userDisplayName: String? = null,
+    launchRequest: IncomingLaunchRequest? = null,
+    onConsumeLaunchRequest: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -295,6 +306,74 @@ private fun MainSarahWorkspace(
             activeOverlay = null
             voiceTriggerCount += 1
         }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.toolAndroidIntents.collect { outcome ->
+            val intent = outcome.androidIntent ?: return@collect
+            runCatching {
+                val chooser = outcome.chooserTitle?.let {
+                    Intent.createChooser(intent, it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                } ?: intent
+                context.startActivity(chooser)
+            }.onFailure {
+                snackbarHostState.showSnackbar("No system handler available: ${outcome.summary}")
+            }
+        }
+    }
+
+    LaunchedEffect(launchRequest?.id) {
+        val req = launchRequest ?: return@LaunchedEffect
+        activeOverlay = null
+        when (req.action) {
+            MainActivity.ACTION_OPEN_VOICE -> {
+                voiceTriggerCount += 1
+            }
+            MainActivity.ACTION_OPEN_CAMERA -> {
+                cameraTriggerCount += 1
+            }
+            MainActivity.ACTION_OPEN_SOCIETY -> {
+                viewModel.openStageScene(
+                    com.example.ai.v2.SceneType.TABLE_CHART,
+                    "Future Society Studio"
+                )
+            }
+            MainActivity.ACTION_SHARED_INPUT -> {
+                val imageUri = req.sharedImageUri
+                if (imageUri != null) {
+                    val bmp = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            ImageDecoder.decodeBitmap(
+                                ImageDecoder.createSource(context.contentResolver, imageUri)
+                            ) { decoder, _, _ ->
+                                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            }
+                        } else {
+                            @Suppress("DEPRECATION")
+                            MediaStore.Images.Media.getBitmap(context.contentResolver, imageUri)
+                        }
+                    }.getOrNull()
+                    if (bmp != null) {
+                        val prompt = req.sharedText?.takeIf { it.isNotBlank() }
+                            ?: "Analyze this shared image from another app."
+                        viewModel.sendMessage(prompt, bmp, false, null)
+                    } else {
+                        snackbarHostState.showSnackbar("Could not read shared image.")
+                    }
+                } else {
+                    val sharedText = req.sharedText?.trim().orEmpty()
+                    if (sharedText.isNotBlank()) {
+                        viewModel.sendMessage(
+                            "Evaluate & verify this shared content: $sharedText",
+                            null,
+                            false,
+                            null
+                        )
+                    }
+                }
+            }
+        }
+        onConsumeLaunchRequest()
     }
 
     val targetMoodSpec = remember(
@@ -478,6 +557,7 @@ private fun MainSarahWorkspace(
                                 latencyHistoryMs = telemetry.latencyHistoryMs,
                                 predictiveSuggestions = predictiveSuggestions,
                                 onPredictiveSuggestionClick = viewModel::executePredictiveSuggestion,
+                                acousticBargeInMonitor = viewModel.acousticBargeInMonitor,
                                 onOpenOwnerAdmin = {
                                     if (isOwnerAdmin) {
                                         activeOverlay = SarahSkillOverlay.ADMIN_OPS

@@ -11,7 +11,8 @@ enum class NetworkFeature(val key: String, val displayName: String) {
     WEB("web", "Web Research"),
     GITHUB("github", "GitHub API"),
     FIRESTORE("firestore", "Cloud Backup Sync"),
-    MODEL_DOWNLOAD("model_download", "Model Packages")
+    MODEL_DOWNLOAD("model_download", "Model Packages"),
+    GEMINI("gemini", "Gemini Cloud Reasoning")
 }
 
 data class NetworkGateSnapshot(

@@ -155,6 +155,32 @@ object PredictiveHorizonEngine {
             )
         }
 
+        // 5b. Code snippet inspection or Truth Shield civic audit from recent messages
+        if (lastMsg != null && !lastMsg.isUser && lastMsg.text.contains("```") && activeScene != SceneType.CODE) {
+            suggestions += PredictiveActionSuggestion(
+                id = "horizon_inspect_code",
+                label = "Inspect Code on Stage",
+                rationale = "Markdown Block",
+                kind = HorizonActionKind.OPEN_SCENE,
+                targetScene = SceneType.CODE
+            )
+        }
+        val lowerLastUser = lastUserMsg?.text?.lowercase(Locale.US).orEmpty()
+        if ((lastMsg?.expert == CognitiveExpert.WEB_RESEARCH ||
+                lowerLastUser.contains("http") ||
+                lowerLastUser.contains("claim") ||
+                lowerLastUser.contains("fact")) &&
+            activeScene != SceneType.TABLE_CHART
+        ) {
+            suggestions += PredictiveActionSuggestion(
+                id = "horizon_truth_shield",
+                label = "Run Truth Shield Audit",
+                rationale = "Society Studio",
+                kind = HorizonActionKind.OPEN_SCENE,
+                targetScene = SceneType.TABLE_CHART
+            )
+        }
+
         // 6. Hardware Benchmark fallback if room/messages are still light
         if (suggestions.size < 2 && activeScene != SceneType.DIAGNOSTICS) {
             suggestions += PredictiveActionSuggestion(

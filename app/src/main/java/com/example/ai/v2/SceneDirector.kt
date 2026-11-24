@@ -129,6 +129,9 @@ sealed interface UiEvent {
     data class CreateQuickNote(val title: String, val body: String) : UiEvent
     data class AskSarah(val prompt: String) : UiEvent
     data object LaunchCameraOverlay : UiEvent
+    data class SetClarityMode(val mode: CognitiveClarityMode) : UiEvent
+    data class RunFutureSocietyBrief(val domain: FutureSocietyDomain, val inputText: String) : UiEvent
+    data class InspectCodeSnippet(val language: String, val code: String) : UiEvent
     data object GoBackScene : UiEvent
     data object ToggleExpanded : UiEvent
     data object CloseStage : UiEvent
@@ -152,6 +155,10 @@ data class SceneDirectorState(
     val tableChart: StageTableChartData? = null,
     val learnedDigest: StageLearnedDigest? = null,
     val progressData: StageProgressData? = null,
+    val clarityMode: CognitiveClarityMode = CognitiveClarityMode.MAX_DEADPAN,
+    val energyFootprint: EnergyFootprintSnapshot? = null,
+    val societyReport: FutureSocietyReport? = null,
+    val inspectedCodeSnippet: Pair<String, String>? = null,
     val lastFallbackNote: String? = null
 ) {
     val isStageVisible: Boolean
@@ -304,6 +311,40 @@ class SceneDirector {
     fun showProgress(progress: StageProgressData) {
         _state.update { it.copy(progressData = progress) }
         open(SceneRequest(SceneType.PROGRESS, title = progress.title, subtitle = progress.stepLabel))
+    }
+
+    fun setClarityMode(mode: CognitiveClarityMode) {
+        _state.update { it.copy(clarityMode = mode) }
+    }
+
+    fun updateEnergyFootprint(snapshot: EnergyFootprintSnapshot) {
+        _state.update { it.copy(energyFootprint = snapshot) }
+    }
+
+    fun showSocietyReport(report: FutureSocietyReport, openScene: Boolean = true) {
+        _state.update { it.copy(societyReport = report) }
+        if (openScene) {
+            open(
+                SceneRequest(
+                    scene = SceneType.TABLE_CHART,
+                    title = report.domain.title,
+                    subtitle = report.poweredBy
+                )
+            )
+        }
+    }
+
+    fun openCodeSnippet(language: String, code: String) {
+        _state.update { it.copy(inspectedCodeSnippet = language to code) }
+        val langTitle = language.trim().uppercase().ifBlank { "Code" }
+        val lineCount = code.lines().size
+        open(
+            SceneRequest(
+                scene = SceneType.CODE,
+                title = "$langTitle Snippet",
+                subtitle = "$lineCount line(s) from conversation"
+            )
+        )
     }
 
     fun toggleExpanded(forceValue: Boolean? = null) {

@@ -39,4 +39,7 @@
     <string name="admin_sync_room_label">Room SQLite</string>
     <string name="admin_sync_firestore_label">Cloud Firestore</string>
     <string name="ds4_accessibility_service_description">Sarah AI DualShock 4 Predictive Cursor &amp; Controller Driver — translates controller touchpad, analog sticks, and button mappings into precision touch gestures across any screen.</string>
+    <string name="sarah_widget_description">Sarah AI Quick Stage, Voice, Vision &amp; Future Society Studio</string>
+    <string name="qs_tile_stage_label">Ask Sarah</string>
+    <string name="qs_tile_privacy_label">Sarah 0B Lock</string>
 </resources>

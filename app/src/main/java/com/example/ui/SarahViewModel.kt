@@ -276,6 +276,10 @@ class SarahViewModel(
     val thermalState: StateFlow<com.example.ai.v2.ThermalGovernanceState> = orchestrator.thermalGovernor.state
     val networkGateState: StateFlow<com.example.ai.v2.NetworkGateSnapshot> = orchestrator.networkGate.snapshot
     val v2ActionLog: StateFlow<List<com.example.ai.v2.ActionLogEntry>> = orchestrator.v2ActionLog.entries
+    val toolAndroidIntents = orchestrator.toolAndroidIntents
+
+    val acousticBargeInMonitor = com.example.ai.AcousticBargeInMonitor(orchestrator.appContext, viewModelScope)
+    val acousticBargeInState: StateFlow<com.example.ai.AcousticBargeInState> = acousticBargeInMonitor.state
 
     private val _benchReport = MutableStateFlow<com.example.ai.v2.BenchReport?>(null)
     val benchReport: StateFlow<com.example.ai.v2.BenchReport?> = _benchReport.asStateFlow()
@@ -966,6 +970,25 @@ class SarahViewModel(
                         formatExt = "md"
                     )
                     is com.example.ai.v2.UiEvent.AskSarah -> sendMessage(evt.prompt)
+                    is com.example.ai.v2.UiEvent.SetClarityMode -> {
+                        sceneDirector.setClarityMode(evt.mode)
+                        orchestrator.v2ActionLog.record(
+                            lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                            action = "clarity_mode",
+                            tier = com.example.ai.v2.ToolPermissionTier.TIER_A_AUTO,
+                            outcome = evt.mode.shortBadge
+                        )
+                        _statusBanner.value = "Clarity mode set to ${evt.mode.label}"
+                    }
+                    is com.example.ai.v2.UiEvent.RunFutureSocietyBrief -> {
+                        viewModelScope.launch {
+                            val report = orchestrator.runFutureSocietyAnalysis(evt.domain, evt.inputText)
+                            _statusBanner.value = "${report.domain.badge} brief ready (#${report.provenance.artifactHashShort})"
+                        }
+                    }
+                    is com.example.ai.v2.UiEvent.InspectCodeSnippet -> {
+                        sceneDirector.openCodeSnippet(evt.language, evt.code)
+                    }
                     else -> Unit
                 }
             }
@@ -1184,13 +1207,15 @@ class SarahViewModel(
         _streamingText.value = ""
         _activeTraces.value = emptyList()
 
+        val priorTurns = _messages.value.takeLast(6).map { it.isUser to it.text }
         viewModelScope.launch {
             try {
                 orchestrator.respondStreaming(
                     userId = currentUserId,
                     query = prompt,
                     attachedBitmap = attachedBitmap,
-                    viaVoice = viaVoice
+                    viaVoice = viaVoice,
+                    recentHistory = priorTurns
                 ).collect { update ->
                     when (update) {
                         is SarahStreamUpdate.Trace -> _activeTraces.update { it + update.step }
@@ -2372,6 +2397,7 @@ class SarahViewModel(
         orchestrator.controllerHub.stopMonitoring()
         cameraVisionPipeline.shutdown()
         voiceInteractionPipeline.shutdown()
+        acousticBargeInMonitor.stopMonitoring()
         voiceCommandModule.release()
         super.onCleared()
     }

@@ -124,6 +124,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.ai.AcousticBargeInMonitor
 import com.example.ai.CameraVisionPipeline
 import com.example.ai.CognitiveExpert
 import com.example.ai.KnowledgeTriple
@@ -142,6 +143,7 @@ import com.example.ai.VoicePersonalityProfile
 import com.example.ai.VoicePhase
 import com.example.ai.v2.ActionLogEntry
 import com.example.ai.v2.BenchReport
+import com.example.ai.v2.CognitiveClarityMode
 import com.example.ai.v2.NetworkGateSnapshot
 import com.example.ai.v2.PredictiveActionSuggestion
 import com.example.ai.v2.ProsodyPlanParser
@@ -160,6 +162,7 @@ import com.example.ui.WebWorkspaceState
 import com.example.ui.components.CameraVisionOverlayDialog
 import com.example.ui.components.ChatSandboxedTerminalDrawer
 import com.example.ui.components.ChatTerminalOutputBlock
+import com.example.ui.components.RichSarahMessageText
 import com.example.ui.components.SandboxFileManagerDialog
 import com.example.ui.components.SarahFileArtifactCard
 import com.example.ui.components.SarahHaptics
@@ -247,7 +250,8 @@ fun SarahHubScreen(
     storageState: StorageWorkspaceState = StorageWorkspaceState(),
     latencyHistoryMs: List<Float> = emptyList(),
     predictiveSuggestions: List<PredictiveActionSuggestion> = emptyList(),
-    onPredictiveSuggestionClick: (PredictiveActionSuggestion) -> Unit = {}
+    onPredictiveSuggestionClick: (PredictiveActionSuggestion) -> Unit = {},
+    acousticBargeInMonitor: AcousticBargeInMonitor? = null
 ) {
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
@@ -271,6 +275,29 @@ fun SarahHubScreen(
     // Clear human-like Max Black voice synthesis with US-English female voice selection & utterance tracking
     val voiceSynthesizer = remember(context) { MaxBlackVoiceSynthesizer(context.applicationContext) }
     val speechSnapshot by voiceSynthesizer.snapshot.collectAsState()
+    LaunchedEffect(speechSnapshot.isSpeaking, handsFreeVoiceEnabled, acousticBargeInMonitor) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (speechSnapshot.isSpeaking && handsFreeVoiceEnabled && hasMic && acousticBargeInMonitor != null) {
+            acousticBargeInMonitor.startMonitoring(
+                isSarahSpeakingProvider = { speechSnapshot.isSpeaking }
+            ) {
+                voiceSynthesizer.stop()
+                if (showVoiceModal) {
+                    voiceInteractionPipeline?.resumeHandsFreeListening()
+                }
+            }
+        } else {
+            acousticBargeInMonitor?.stopMonitoring()
+        }
+    }
+    DisposableEffect(acousticBargeInMonitor) {
+        onDispose {
+            acousticBargeInMonitor?.stopMonitoring()
+        }
+    }
     DisposableEffect(voiceSynthesizer) {
         onDispose {
             voiceSynthesizer.shutdown()
@@ -639,6 +666,7 @@ fun SarahHubScreen(
                         storageState = storageState,
                         workspaceFiles = workspaceFiles,
                         liveVisionState = liveVisionState,
+                        cameraVisionPipeline = cameraVisionPipeline,
                         latencyHistoryMs = latencyHistoryMs,
                         v2ActionLog = v2ActionLog,
                         onOpenFilePicker = { anyFilePickerLauncher.launch(arrayOf("*/*")) },
@@ -734,6 +762,9 @@ fun SarahHubScreen(
                                 onQuickEditFile = { artifact ->
                                     inputText = "Modify ${artifact.fileName}: "
                                     onPromptTextChanged(inputText)
+                                },
+                                onInspectCodeInStage = { lang, code ->
+                                    onStageUiEvent(UiEvent.InspectCodeSnippet(lang, code))
                                 },
                                 modifier = Modifier.animateItem()
                             )
@@ -1392,8 +1423,10 @@ fun SarahHubScreen(
             networkGate = networkGateState,
             actionLog = v2ActionLog,
             atmosphere = atmosphere,
+            clarityMode = stageState.clarityMode,
             onToggleLocalOnly = { enabled -> onStageUiEvent(UiEvent.ToggleLocalOnly(enabled)) },
             onSetSassLevel = { level -> onStageUiEvent(UiEvent.SetSassLevel(level)) },
+            onSelectClarityMode = { mode -> onStageUiEvent(UiEvent.SetClarityMode(mode)) },
             onOpenStageScene = { scene ->
                 showEscapeHatchSheet = false
                 onStageUiEvent(UiEvent.OpenScene(scene, title = scene.label))
@@ -1422,8 +1455,10 @@ private fun SarahEscapeHatchDialog(
     networkGate: NetworkGateSnapshot,
     actionLog: List<ActionLogEntry>,
     atmosphere: SarahAtmosphere,
+    clarityMode: CognitiveClarityMode = CognitiveClarityMode.MAX_DEADPAN,
     onToggleLocalOnly: (Boolean) -> Unit,
     onSetSassLevel: (Int) -> Unit,
+    onSelectClarityMode: (CognitiveClarityMode) -> Unit = {},
     onOpenStageScene: (SceneType) -> Unit,
     onRunBenchmark: () -> Unit,
     onClearActionLog: () -> Unit,
@@ -1535,6 +1570,41 @@ private fun SarahEscapeHatchDialog(
                     )
                 }
 
+                // Neuro-Adaptive & Cultural Clarity Modes
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Human Clarity Mode: ${clarityMode.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = atmosphere.accentPrimary
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        CognitiveClarityMode.entries.forEach { mode ->
+                            val selected = mode == clarityMode
+                            Surface(
+                                onClick = { onSelectClarityMode(mode) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) atmosphere.accentPrimary.copy(alpha = 0.20f) else atmosphere.surfaceElevated,
+                                border = BorderStroke(1.dp, if (selected) atmosphere.accentPrimary else atmosphere.border),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("escape_hatch_clarity_${mode.id}")
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Thermal & Stage Shortcuts
                 StatusPill(
                     label = "Governor: ${thermalState.compactSummary()}",
@@ -1557,7 +1627,8 @@ private fun SarahEscapeHatchDialog(
                         Triple(SceneType.MEMORY_MAP, "Memory & KG", Icons.Rounded.Psychology),
                         Triple(SceneType.GITHUB, "GitHub", Icons.Rounded.Code),
                         Triple(SceneType.WEB_RESEARCH, "Web", Icons.Rounded.Language),
-                        Triple(SceneType.FILES, "Files", Icons.Rounded.FolderOpen)
+                        Triple(SceneType.FILES, "Files", Icons.Rounded.FolderOpen),
+                        Triple(SceneType.TABLE_CHART, "Society", Icons.Rounded.AutoAwesome)
                     ).forEach { (scene, label, icon) ->
                         OutlinedButton(
                             onClick = { onOpenStageScene(scene) },
@@ -1658,6 +1729,7 @@ private fun MinimalMessageBubble(
     onCopyFile: (SarahFileArtifact) -> Unit,
     onExportFile: (SarahFileArtifact) -> Unit,
     onQuickEditFile: (SarahFileArtifact) -> Unit,
+    onInspectCodeInStage: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val corner = atmosphere.bubbleCornerDp.dp
@@ -1708,10 +1780,10 @@ private fun MinimalMessageBubble(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = ProsodyPlanParser.stripMarkers(message.text),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                RichSarahMessageText(
+                    rawText = ProsodyPlanParser.stripMarkers(message.text),
+                    atmosphere = atmosphere,
+                    onInspectCodeInStage = if (!message.isUser) onInspectCodeInStage else null
                 )
 
                 message.fileArtifact?.let { artifact ->
@@ -1738,10 +1810,14 @@ private fun MinimalMessageBubble(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val provenanceSuffix = message.provenanceTag?.let { " • $it" }.orEmpty()
                         Text(
-                            text = "${message.inferenceLane.badge} • ${message.latencyMs}ms",
+                            text = "${message.inferenceLane.badge} • ${message.latencyMs}ms$provenanceSuffix",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = CyanTertiary.copy(alpha = 0.85f)
+                            color = CyanTertiary.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(

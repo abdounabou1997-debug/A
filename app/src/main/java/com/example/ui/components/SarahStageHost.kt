@@ -1,5 +1,12 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.view.ViewGroup
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +23,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -34,6 +42,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
@@ -65,11 +74,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,16 +91,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ai.CameraVisionPipeline
 import com.example.ai.KnowledgeTriple
 import com.example.ai.LiveVisionState
 import com.example.ai.ModelWorkspaceMetrics
 import com.example.ai.v2.ActionLogEntry
 import com.example.ai.v2.BenchReport
+import com.example.ai.v2.CognitiveClarityMode
+import com.example.ai.v2.FutureSocietyDomain
 import com.example.ai.v2.NetworkGateSnapshot
 import com.example.ai.v2.SarahToolRegistry
 import com.example.ai.v2.SceneDirectorState
@@ -139,6 +159,7 @@ fun SarahStageHost(
     storageState: StorageWorkspaceState = StorageWorkspaceState(),
     workspaceFiles: List<SarahFileArtifact> = emptyList(),
     liveVisionState: LiveVisionState = LiveVisionState(),
+    cameraVisionPipeline: CameraVisionPipeline? = null,
     latencyHistoryMs: List<Float> = emptyList(),
     v2ActionLog: List<ActionLogEntry> = emptyList(),
     onOpenFilePicker: () -> Unit = {},
@@ -621,10 +642,69 @@ fun SarahStageHost(
                         var repoSearch by remember { mutableStateOf("") }
                         val openFile = githubState.openFileName
                         val openCode = githubState.openFileContent
+                        val snippet = stageState.inspectedCodeSnippet
+                        val clipboard = LocalClipboardManager.current
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.testTag(if (sceneType == SceneType.CODE) "stage_scene_code" else "stage_scene_github")
                         ) {
+                            if (snippet != null && (sceneType == SceneType.CODE || (openFile == null && githubState.selectedRepo == null))) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = atmosphere.surfaceElevated,
+                                    border = BorderStroke(1.dp, CyanTertiary.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("stage_inspected_snippet_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = snippet.first.ifBlank { "code" }.uppercase(Locale.US),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                                color = CyanTertiary
+                                            )
+                                            IconButton(
+                                                onClick = { clipboard.setText(AnnotatedString(snippet.second)) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy snippet")
+                                            }
+                                        }
+                                        Text(
+                                            text = snippet.second,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = if (stageState.isExpanded) 280.dp else 160.dp)
+                                                .horizontalScroll(rememberScrollState())
+                                                .verticalScroll(rememberScrollState())
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                onUiEvent(
+                                                    UiEvent.AskSarah(
+                                                        "Explain and check for edge cases in this ${snippet.first.ifBlank { "code" }} snippet:\n```${snippet.first}\n${snippet.second.take(1500)}\n```"
+                                                    )
+                                                )
+                                            },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Ask Sarah to Audit Snippet")
+                                        }
+                                    }
+                                }
+                            }
                             if (networkGate.localOnlyEnabled) {
                                 StatusPill(label = "0B LOCAL LOCK • Showing Cached Code Only", color = EmeraldHealthy)
                             }
@@ -1019,10 +1099,91 @@ fun SarahStageHost(
 
                     SceneType.CAMERA -> {
                         val latest = liveVisionState.latestResult
+                        val context = LocalContext.current
+                        val lifecycleOwner = LocalLifecycleOwner.current
+                        val scope = rememberCoroutineScope()
+                        val hasCameraPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.testTag("stage_scene_camera")
                         ) {
+                            if (hasCameraPermission && cameraVisionPipeline != null) {
+                                var previewView by remember { mutableStateOf<PreviewView?>(null) }
+                                var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+                                DisposableEffect(cameraVisionPipeline) {
+                                    onDispose {
+                                        runCatching { boundProvider?.unbindAll() }
+                                        cameraVisionPipeline.resetSession()
+                                    }
+                                }
+
+                                LaunchedEffect(previewView, lifecycleOwner, cameraVisionPipeline) {
+                                    val view = previewView ?: return@LaunchedEffect
+                                    runCatching {
+                                        val future = ProcessCameraProvider.getInstance(context)
+                                        future.addListener({
+                                            runCatching {
+                                                val provider = future.get()
+                                                boundProvider = provider
+                                                val preview = Preview.Builder().build().also {
+                                                    it.surfaceProvider = view.surfaceProvider
+                                                }
+                                                val analysis = cameraVisionPipeline.createImageAnalysis(scope)
+                                                provider.unbindAll()
+                                                provider.bindToLifecycle(
+                                                    lifecycleOwner,
+                                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                                    preview,
+                                                    analysis
+                                                )
+                                            }
+                                        }, ContextCompat.getMainExecutor(context))
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(if (stageState.isExpanded) 280.dp else 170.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(atmosphere.bgBase)
+                                ) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            PreviewView(ctx).apply {
+                                                layoutParams = ViewGroup.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                                                previewView = this
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (latest != null && latest.detectedObjects.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(8.dp)
+                                        ) {
+                                            latest.detectedObjects.take(3).forEach { obj ->
+                                                StatusPill(
+                                                    label = "${obj.label} ${(obj.confidence * 100).toInt()}%",
+                                                    color = CyanTertiary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (latest != null) {
                                 Text(
                                     text = latest.vision.sceneClassification,
@@ -1032,7 +1193,7 @@ fun SarahStageHost(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StatusPill(label = "Frames ${liveVisionState.framesProcessed}", color = CyanTertiary)
                                     StatusPill(label = "Hebbian x${liveVisionState.hebbianConsolidations}", color = EmeraldHealthy)
-                                    StatusPill(label = "Edge ${(latest.vision.edgeDensity * 100).toInt()}%", color = AmberSecondary)
+                                    StatusPill(label = "KG +${liveVisionState.totalKgTriplesIngested}", color = AmberSecondary)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     latest.vision.dominantColors.take(4).forEach { swatch ->
@@ -1055,7 +1216,7 @@ fun SarahStageHost(
                                 }
                             } else {
                                 Text(
-                                    text = "CameraX on-device edge & Knowledge Graph pipeline ready.",
+                                    text = "CameraX on-device object recognition & Knowledge Graph pipeline ready.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1075,7 +1236,7 @@ fun SarahStageHost(
                                 ) {
                                     Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Open Camera Lens")
+                                    Text(if (hasCameraPermission) "Full Vision Overlay" else "Open Camera Lens")
                                 }
                                 if (latest != null) {
                                     OutlinedButton(
@@ -1118,6 +1279,42 @@ fun SarahStageHost(
                                     label = if (networkGate.localOnlyEnabled) "NetworkGate: 0 B (LOCKED)" else "Out Today: ${networkGate.totalBytesSentToday} B",
                                     color = if (networkGate.localOnlyEnabled) EmeraldHealthy else AmberSecondary
                                 )
+                            }
+
+                            stageState.energyFootprint?.let { footprint ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = atmosphere.surfaceElevated.copy(alpha = 0.85f),
+                                    border = BorderStroke(1.dp, EmeraldHealthy.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("stage_energy_footprint_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Eco Compute Telemetry • ${footprint.localReflexSharePercent}% Local Reflex",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = EmeraldHealthy
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "Last Turn: %.2f mWh • Session: %.2f mWh",
+                                                footprint.estimatedTurnMilliWattHours,
+                                                footprint.sessionTotalMilliWattHours
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                                        )
+                                        Text(
+                                            text = footprint.sustainabilityGuidance,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
 
                             // Real observed latency sparkline Canvas
@@ -1428,8 +1625,12 @@ fun SarahStageHost(
 
                     SceneType.TABLE_CHART -> {
                         val chart = stageState.tableChart
+                        var selectedDomain by remember {
+                            mutableStateOf(stageState.societyReport?.domain ?: FutureSocietyDomain.TRUTH_SHIELD)
+                        }
+                        var societyInput by remember { mutableStateOf("") }
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.testTag("stage_scene_table_chart")
                         ) {
                             chart?.barValues?.forEach { (label, frac) ->
@@ -1464,6 +1665,144 @@ fun SarahStageHost(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = atmosphere.accentPrimary
                                     )
+                                }
+                            }
+
+                            // Future Society Studio (Civic Truth Shield, Circular Eco, Deep Focus, Future Skills)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = atmosphere.surfaceElevated.copy(alpha = 0.9f),
+                                border = BorderStroke(1.dp, CyanTertiary.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("stage_future_society_studio")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Future Society Studio",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CyanTertiary
+                                        )
+                                        StatusPill(
+                                            label = stageState.clarityMode.shortBadge,
+                                            color = atmosphere.accentPrimary
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FutureSocietyDomain.entries.forEach { domain ->
+                                            val active = selectedDomain == domain
+                                            WarmActionChip(
+                                                label = domain.badge,
+                                                accentColor = if (active) atmosphere.accentPrimary else CyanTertiary,
+                                                onClick = { selectedDomain = domain },
+                                                modifier = Modifier.testTag("society_domain_${domain.id}")
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = selectedDomain.objective,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = societyInput,
+                                            onValueChange = { societyInput = it },
+                                            placeholder = {
+                                                Text(
+                                                    when (selectedDomain) {
+                                                        FutureSocietyDomain.TRUTH_SHIELD -> "Paste a claim or URL to verify..."
+                                                        FutureSocietyDomain.ECO_CIRCULAR -> "Device/product repair vs replace check..."
+                                                        FutureSocietyDomain.DEEP_FOCUS_WELLBEING -> "Work goal or burnout check-in..."
+                                                        FutureSocietyDomain.FUTURE_SKILLS_COACH -> "Role or skill to future-proof..."
+                                                    }
+                                                )
+                                            },
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("stage_society_input")
+                                        )
+                                        Button(
+                                            onClick = {
+                                                onUiEvent(UiEvent.RunFutureSocietyBrief(selectedDomain, societyInput))
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = atmosphere.accentPrimary),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("stage_society_run_button")
+                                        ) {
+                                            Text("Run")
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        CognitiveClarityMode.entries.forEach { mode ->
+                                            val chosen = stageState.clarityMode == mode
+                                            WarmActionChip(
+                                                label = mode.label,
+                                                accentColor = if (chosen) EmeraldHealthy else atmosphere.accentSecondary,
+                                                onClick = { onUiEvent(UiEvent.SetClarityMode(mode)) },
+                                                modifier = Modifier.testTag("stage_clarity_${mode.id}")
+                                            )
+                                        }
+                                    }
+
+                                    stageState.societyReport?.let { rep ->
+                                        HorizontalDivider(color = atmosphere.border.copy(alpha = 0.45f))
+                                        Text(
+                                            text = rep.headline,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = atmosphere.accentPrimary
+                                        )
+                                        Text(
+                                            text = rep.verdict,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            StatusPill(label = rep.poweredBy, color = CyanTertiary)
+                                            StatusPill(
+                                                label = "Prov #${rep.provenance.artifactHashShort}",
+                                                color = EmeraldHealthy
+                                            )
+                                        }
+                                        rep.verifiedClaims.take(2).forEach { claim ->
+                                            Text("✓ $claim", style = MaterialTheme.typography.labelSmall, color = EmeraldHealthy)
+                                        }
+                                        rep.watchouts.take(2).forEach { warn ->
+                                            Text("! $warn", style = MaterialTheme.typography.labelSmall, color = AmberSecondary)
+                                        }
+                                        rep.actionSteps.take(2).forEach { step ->
+                                            Text("→ $step", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                                        }
+                                    }
                                 }
                             }
                         }
