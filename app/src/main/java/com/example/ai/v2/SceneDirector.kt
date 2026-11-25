@@ -124,6 +124,7 @@ sealed interface UiEvent {
     data class OpenGithubRepoSlug(val fullName: String, val path: String = "") : UiEvent
     data class OpenGithubFilePath(val path: String) : UiEvent
     data class SelectGithubRepoSection(val section: Int) : UiEvent
+    data object RefreshGithubActivity : UiEvent
     data class RunWebResearch(val query: String) : UiEvent
     data object OpenFilePicker : UiEvent
     data class CreateQuickNote(val title: String, val body: String) : UiEvent

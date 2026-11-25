@@ -61,6 +61,7 @@ import com.example.integrations.GitHubIssueDto
 import com.example.integrations.GitHubIssuesReport
 import com.example.integrations.GitHubPullRequestActivitySummary
 import com.example.integrations.GitHubRepoDto
+import com.example.integrations.GitHubWorkspaceActivitySnapshot
 import com.example.integrations.IndexedStorageFile
 import com.example.integrations.OnionResearchAgent
 import com.example.integrations.RepositoryFileAnalysis
@@ -102,10 +103,13 @@ data class GitHubBrowserState(
     val openFileContent: String? = null,
     val openFileAnalysis: String? = null,
     val lastFileAnalysis: RepositoryFileAnalysis? = null,
-    val selectedRepoSection: Int = 0, // 0 = Files, 1 = Issues, 2 = PR Activity
+    val selectedRepoSection: Int = 0, // 0 = Files, 1 = Issues, 2 = PR Activity, 3 = Activity & Status
     val issues: List<GitHubIssueDto> = emptyList(),
     val issuesReport: GitHubIssuesReport? = null,
     val prActivitySummary: GitHubPullRequestActivitySummary? = null,
+    val isActivityLoading: Boolean = false,
+    val activitySnapshot: GitHubWorkspaceActivitySnapshot? = null,
+    val activityError: String? = null,
     val error: String? = null
 )
 
@@ -559,6 +563,14 @@ class SarahViewModel(
             )
         } else {
             sceneDirector.open(com.example.ai.v2.SceneRequest(scene = scene, title = title, subtitle = subtitle))
+            if (scene == com.example.ai.v2.SceneType.GITHUB && _githubState.value.activitySnapshot == null) {
+                val st = settings.value
+                if (!st.localOnlyMode && st.allowGithubAccess &&
+                    (st.hasGithubToken || st.watchedGithubRepos.isNotEmpty() || _githubState.value.selectedRepo != null)
+                ) {
+                    refreshGithubWorkspaceActivity()
+                }
+            }
         }
     }
 
@@ -963,6 +975,7 @@ class SarahViewModel(
                         if (item != null) openGithubFile(item)
                     }
                     is com.example.ai.v2.UiEvent.SelectGithubRepoSection -> selectGithubRepoSection(evt.section)
+                    is com.example.ai.v2.UiEvent.RefreshGithubActivity -> refreshGithubWorkspaceActivity()
                     is com.example.ai.v2.UiEvent.RunWebResearch -> runWebResearch(evt.query)
                     is com.example.ai.v2.UiEvent.CreateQuickNote -> createSandboxDocument(
                         fileName = evt.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "sarah_note" } + ".md",
@@ -1371,6 +1384,7 @@ class SarahViewModel(
                     }
                     orchestrator.recordAudit(currentUserId, "GITHUB_PAT_SAVED", "SECURITY", "Encrypted PAT verified for @${user.login}", "SUCCESS", 45L)
                     _statusBanner.value = "GitHub PAT encrypted in Android Keystore for @${user.login}"
+                    refreshGithubWorkspaceActivity(focusRepo = null)
                 },
                 onFailure = { err ->
                     _githubState.update { it.copy(isLoading = false, error = err.localizedMessage ?: "Token verification failed") }
@@ -1400,6 +1414,7 @@ class SarahViewModel(
             orchestrator.gitHubService.listMyRepos(pat).fold(
                 onSuccess = { repos ->
                     _githubState.update { it.copy(isLoading = false, repos = repos, selectedRepo = null, openFileContent = null) }
+                    refreshGithubWorkspaceActivity(focusRepo = null)
                 },
                 onFailure = { err ->
                     _githubState.update { it.copy(isLoading = false, error = err.localizedMessage) }
@@ -1487,7 +1502,43 @@ class SarahViewModel(
                 loadGithubRepoIssues(repo, "open")
             } else if (section == 2 && _githubState.value.prActivitySummary == null) {
                 loadGithubRepoPullRequests(repo, "all")
+            } else if (section == 3) {
+                val loadedForRepo = _githubState.value.activitySnapshot?.scopeLabel.equals(repo.fullName, ignoreCase = true)
+                if (!loadedForRepo) {
+                    refreshGithubWorkspaceActivity(focusRepo = repo)
+                }
             }
+        }
+    }
+
+    fun refreshGithubWorkspaceActivity(focusRepo: GitHubRepoDto? = _githubState.value.selectedRepo) {
+        viewModelScope.launch {
+            _githubState.update { it.copy(isActivityLoading = true, activityError = null) }
+            orchestrator.runGithubWorkspaceActivity(currentUserId, focusRepo).fold(
+                onSuccess = { snapshot ->
+                    _githubState.update {
+                        it.copy(
+                            isActivityLoading = false,
+                            authenticatedLogin = snapshot.authenticatedLogin ?: it.authenticatedLogin,
+                            activitySnapshot = snapshot,
+                            activityError = null
+                        )
+                    }
+                    if (snapshot.triplesLearned > 0) {
+                        refreshLearnedAssociations()
+                        _modelMetrics.value = orchestrator.neuralEngine.getMetrics()
+                    }
+                    _statusBanner.value = snapshot.summaryHeadline
+                },
+                onFailure = { err ->
+                    _githubState.update {
+                        it.copy(
+                            isActivityLoading = false,
+                            activityError = err.localizedMessage ?: "Failed to load GitHub activity feed"
+                        )
+                    }
+                }
+            )
         }
     }
 

@@ -77,10 +77,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.MLPTrainingLoop
 import com.example.ai.NeuralAnomalyKind
 import com.example.ai.SarahCognitiveOrchestrator
 import com.example.ai.SarahConversationalAction
 import com.example.ai.SarahConversationalRouter
+import com.example.ai.VoicePhase
 import com.example.ai.WeightPruningService
 import com.example.core.security.AdminAccessPolicy
 import com.example.core.security.SarahPreferences
@@ -90,6 +92,7 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.GoogleSignInHelper
 import com.example.ui.components.NeuralAlertToastHost
 import com.example.ui.components.StatusPill
+import com.example.ui.components.computeNeuralPulseState
 import com.example.ui.components.warmAmbientBackground
 import com.example.ui.screens.AdminOpsScreen
 import com.example.ui.screens.MemorySkillsScreen
@@ -402,6 +405,38 @@ private fun MainSarahWorkspace(
     }
     val animatedAtmosphere = com.example.ui.theme.rememberAnimatedAtmosphere(targetAtmosphere)
 
+    val latestSynapticEvent = neuralLogEvents.firstOrNull()
+    val neuralPulse = remember(
+        isGenerating,
+        activeTraces.size,
+        voiceState.phase,
+        voiceState.isListening,
+        liveVisionState.isActive,
+        mlpServiceStatus.phase,
+        pruningServiceStatus.phase,
+        isCreatingSnapshot,
+        isSyncing,
+        isRunningBench,
+        githubState.isLoading,
+        webState.isLoading,
+        latestSynapticEvent?.sequenceNumber
+    ) {
+        computeNeuralPulseState(
+            isGenerating = isGenerating,
+            activeTracesCount = activeTraces.size,
+            isVoiceProcessing = voiceState.phase == VoicePhase.PROCESSING,
+            isListening = voiceState.isListening || voiceState.phase == VoicePhase.LISTENING || voiceState.phase == VoicePhase.READY,
+            isVisionActive = liveVisionState.isActive,
+            isMlpRunning = mlpServiceStatus.phase == MLPTrainingLoop.LoopPhase.RUNNING,
+            isPruning = pruningServiceStatus.phase == WeightPruningService.PruningPhase.PRUNING,
+            isCreatingSnapshot = isCreatingSnapshot,
+            isSyncing = isSyncing,
+            isRunningBench = isRunningBench,
+            isRemoteLoading = githubState.isLoading || webState.isLoading,
+            latestSynapticEvent = latestSynapticEvent
+        )
+    }
+
     fun shareText(content: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -526,6 +561,7 @@ private fun MainSarahWorkspace(
                                 externalNoirConfirmTrigger = noirConfirmTriggerCount,
                                 onToggleNoirMode = { enabled -> viewModel.toggleStealthDarkMode(enabled) },
                                 onConfirmNoirAdultAge = viewModel::confirmAdultAgeAndSummonDarkMode,
+                                neuralPulse = neuralPulse,
                                 workspaceFiles = workspaceFiles,
                                 onPromptTextChanged = { livePromptSignal = it },
                                 userEmail = userEmail,
@@ -553,6 +589,12 @@ private fun MainSarahWorkspace(
                                 },
                                 onClearActionLog = viewModel::clearV2ActionLog,
                                 terminalHistory = terminalHistory,
+                                auditLogs = auditLogs,
+                                neuralLogEvents = neuralLogEvents,
+                                isCloudSyncing = isSyncing,
+                                cloudSyncSummary = syncSummary?.let {
+                                    "KG ↑${it.associationsPushed} ↓${it.associationsPulled} • Mem ↑${it.memoriesPushed} ↓${it.memoriesPulled}"
+                                }.orEmpty(),
                                 memories = memories,
                                 knowledgeTriples = knowledgeTriples,
                                 githubState = githubState,
@@ -896,6 +938,11 @@ private fun MainSarahWorkspace(
                                                     onSelectRepoSection = viewModel::selectGithubRepoSection,
                                                     onLoadRepoIssues = viewModel::loadGithubRepoIssues,
                                                     onLoadRepoPrSummary = viewModel::loadGithubRepoPullRequests,
+                                                    onRefreshGithubActivity = { viewModel.refreshGithubWorkspaceActivity() },
+                                                    onAskSarahAboutGithub = { prompt ->
+                                                        activeOverlay = null
+                                                        viewModel.sendMessage(prompt)
+                                                    },
                                                     onRunWebResearch = viewModel::runWebResearch,
                                                     onRefineBrowserContent = viewModel::refineFromBrowserContent,
                                                     onIndexDocument = viewModel::indexStorageDocument,

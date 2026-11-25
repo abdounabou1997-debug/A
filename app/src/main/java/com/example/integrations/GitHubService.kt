@@ -106,6 +106,111 @@ data class GitHubPullRequestDto(
     @Json(name = "html_url") val htmlUrl: String = ""
 )
 
+@JsonClass(generateAdapter = true)
+data class GitHubEventActorDto(
+    val login: String = "",
+    @Json(name = "avatar_url") val avatarUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubEventRepoDto(
+    val id: Long = 0L,
+    val name: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCommitAuthorDto(
+    val name: String = "",
+    val email: String = "",
+    val date: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubEventCommitDto(
+    val sha: String = "",
+    val message: String = "",
+    val author: GitHubCommitAuthorDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubReleaseDto(
+    @Json(name = "tag_name") val tagName: String = "",
+    val name: String? = null,
+    @Json(name = "html_url") val htmlUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubEventPayloadDto(
+    val action: String? = null,
+    val ref: String? = null,
+    @Json(name = "ref_type") val refType: String? = null,
+    val size: Int = 0,
+    val commits: List<GitHubEventCommitDto> = emptyList(),
+    val issue: GitHubIssueDto? = null,
+    @Json(name = "pull_request") val pullRequest: GitHubPullRequestDto? = null,
+    val release: GitHubReleaseDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubEventDto(
+    val id: String = "",
+    val type: String = "",
+    val actor: GitHubEventActorDto? = null,
+    val repo: GitHubEventRepoDto? = null,
+    val payload: GitHubEventPayloadDto? = null,
+    @Json(name = "created_at") val createdAt: String = "",
+    val public: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCommitDetailDto(
+    val message: String = "",
+    val author: GitHubCommitAuthorDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCommitEntryDto(
+    val sha: String = "",
+    val commit: GitHubCommitDetailDto? = null,
+    val author: GitHubUserDto? = null,
+    @Json(name = "html_url") val htmlUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubStatusCheckDto(
+    val context: String = "",
+    val state: String = "",
+    val description: String? = null,
+    @Json(name = "target_url") val targetUrl: String? = null,
+    @Json(name = "updated_at") val updatedAt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubCombinedStatusDto(
+    val state: String = "pending",
+    @Json(name = "total_count") val totalCount: Int = 0,
+    val sha: String = "",
+    val statuses: List<GitHubStatusCheckDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubWorkflowRunDto(
+    val id: Long = 0L,
+    val name: String = "",
+    @Json(name = "head_branch") val headBranch: String = "",
+    @Json(name = "head_sha") val headSha: String = "",
+    val status: String = "",
+    val conclusion: String? = null,
+    @Json(name = "updated_at") val updatedAt: String = "",
+    @Json(name = "html_url") val htmlUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubWorkflowRunsResponse(
+    @Json(name = "total_count") val totalCount: Int = 0,
+    @Json(name = "workflow_runs") val workflowRuns: List<GitHubWorkflowRunDto> = emptyList()
+)
+
 interface GitHubRestApi {
     @GET("user")
     suspend fun getAuthenticatedUser(
@@ -176,6 +281,46 @@ interface GitHubRestApi {
         @Query("direction") direction: String = "desc",
         @Query("per_page") perPage: Int = 20
     ): List<GitHubPullRequestDto>
+
+    @GET("users/{username}/events")
+    suspend fun listUserEvents(
+        @Header("Authorization") authHeader: String?,
+        @Path("username") username: String,
+        @Query("per_page") perPage: Int = 25
+    ): List<GitHubEventDto>
+
+    @GET("repos/{owner}/{repo}/events")
+    suspend fun listRepoEvents(
+        @Header("Authorization") authHeader: String?,
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Query("per_page") perPage: Int = 25
+    ): List<GitHubEventDto>
+
+    @GET("repos/{owner}/{repo}/commits")
+    suspend fun listRepoCommits(
+        @Header("Authorization") authHeader: String?,
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Query("sha") sha: String? = null,
+        @Query("per_page") perPage: Int = 10
+    ): List<GitHubCommitEntryDto>
+
+    @GET("repos/{owner}/{repo}/commits/{ref}/status")
+    suspend fun getCombinedStatus(
+        @Header("Authorization") authHeader: String?,
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Path("ref") ref: String
+    ): GitHubCombinedStatusDto
+
+    @GET("repos/{owner}/{repo}/actions/runs")
+    suspend fun listWorkflowRuns(
+        @Header("Authorization") authHeader: String?,
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Query("per_page") perPage: Int = 8
+    ): GitHubWorkflowRunsResponse
 }
 
 class GitHubService(
@@ -312,6 +457,86 @@ class GitHubService(
                 state = state,
                 perPage = perPage
             )
+        }
+    }
+
+    suspend fun listUserEvents(
+        username: String,
+        perPage: Int = 25,
+        token: String? = null
+    ): Result<List<GitHubEventDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            api.listUserEvents(
+                authHeader = authHeader(token),
+                username = username.trim(),
+                perPage = perPage
+            )
+        }
+    }
+
+    suspend fun listRepoEvents(
+        owner: String,
+        repo: String,
+        perPage: Int = 25,
+        token: String? = null
+    ): Result<List<GitHubEventDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            api.listRepoEvents(
+                authHeader = authHeader(token),
+                owner = owner.trim(),
+                repo = repo.trim(),
+                perPage = perPage
+            )
+        }
+    }
+
+    suspend fun listCommits(
+        owner: String,
+        repo: String,
+        sha: String? = null,
+        perPage: Int = 10,
+        token: String? = null
+    ): Result<List<GitHubCommitEntryDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            api.listRepoCommits(
+                authHeader = authHeader(token),
+                owner = owner.trim(),
+                repo = repo.trim(),
+                sha = sha?.takeIf { it.isNotBlank() },
+                perPage = perPage
+            )
+        }
+    }
+
+    suspend fun getCombinedCommitStatus(
+        owner: String,
+        repo: String,
+        ref: String,
+        token: String? = null
+    ): Result<GitHubCombinedStatusDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            api.getCombinedStatus(
+                authHeader = authHeader(token),
+                owner = owner.trim(),
+                repo = repo.trim(),
+                ref = ref.trim()
+            )
+        }
+    }
+
+    suspend fun listWorkflowRuns(
+        owner: String,
+        repo: String,
+        perPage: Int = 8,
+        token: String? = null
+    ): Result<List<GitHubWorkflowRunDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            api.listWorkflowRuns(
+                authHeader = authHeader(token),
+                owner = owner.trim(),
+                repo = repo.trim(),
+                perPage = perPage
+            ).workflowRuns
         }
     }
 

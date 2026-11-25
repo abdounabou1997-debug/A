@@ -8,8 +8,11 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -77,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,6 +110,9 @@ import com.example.ai.CameraVisionPipeline
 import com.example.ai.KnowledgeTriple
 import com.example.ai.LiveVisionState
 import com.example.ai.ModelWorkspaceMetrics
+import com.example.ai.SynapticFiringEvent
+import com.example.ai.VoiceInteractionPipeline
+import com.example.ai.VoiceInteractionState
 import com.example.ai.v2.ActionLogEntry
 import com.example.ai.v2.BenchReport
 import com.example.ai.v2.CognitiveClarityMode
@@ -118,6 +125,7 @@ import com.example.ai.v2.ThermalGovernanceState
 import com.example.ai.v2.ThermalSeverity
 import com.example.ai.v2.UiEvent
 import com.example.core.security.SarahSettingsState
+import com.example.data.local.AuditLogEntity
 import com.example.data.local.MemoryChunkEntity
 import com.example.data.local.TerminalHistoryEntity
 import com.example.integrations.SarahFileArtifact
@@ -162,13 +170,22 @@ fun SarahStageHost(
     cameraVisionPipeline: CameraVisionPipeline? = null,
     latencyHistoryMs: List<Float> = emptyList(),
     v2ActionLog: List<ActionLogEntry> = emptyList(),
+    auditLogs: List<AuditLogEntity> = emptyList(),
+    neuralLogEvents: List<SynapticFiringEvent> = emptyList(),
+    isCloudSyncing: Boolean = false,
+    cloudSyncSummary: String = "",
     onOpenFilePicker: () -> Unit = {},
     onShareFileArtifact: (SarahFileArtifact) -> Unit = {},
-    onLaunchCameraOverlay: () -> Unit = { onLaunchSkillSurface(SceneType.CAMERA) }
+    onLaunchCameraOverlay: () -> Unit = { onLaunchSkillSurface(SceneType.CAMERA) },
+    voiceState: VoiceInteractionState = VoiceInteractionState(),
+    voiceInteractionPipeline: VoiceInteractionPipeline? = null,
+    onSubmitNaturalLanguage: (String, Boolean) -> Unit = { prompt, _ -> onUiEvent(UiEvent.AskSarah(prompt)) }
 ) {
     if (!stageState.isStageVisible) return
 
     val activeScene = stageState.current
+    var stageDictatedText by remember { mutableStateOf("") }
+    var stageDictationRevision by remember { mutableIntStateOf(0) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(activeScene.scene, stageState.timelineItems.size) {
         if (activeScene.scene == SceneType.TIMELINE && stageState.timelineItems.isNotEmpty()) {
@@ -197,8 +214,8 @@ fun SarahStageHost(
             .testTag("sarah_stage_host")
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Stage Header: Title + Back + Expand + Close
             Row(
@@ -243,6 +260,35 @@ fun SarahStageHost(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val inTerminalMode = activeScene.scene == SceneType.TERMINAL
+                    IconButton(
+                        onClick = {
+                            if (inTerminalMode) {
+                                if (stageState.backStack.isNotEmpty()) {
+                                    onUiEvent(UiEvent.GoBackScene)
+                                } else {
+                                    onUiEvent(UiEvent.CloseStage)
+                                }
+                            } else {
+                                onUiEvent(
+                                    UiEvent.OpenScene(
+                                        scene = SceneType.TERMINAL,
+                                        title = "Retro Admin Terminal",
+                                        subtitle = "CRT Sandbox • System Logs"
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("stage_terminal_mode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = if (inTerminalMode) "Exit terminal mode" else "Slide into Terminal Mode",
+                            tint = if (inTerminalMode) EmeraldHealthy else CyanTertiary
+                        )
+                    }
                     if (activeScene.scene.fullScreenCapable) {
                         IconButton(
                             onClick = { onUiEvent(UiEvent.ToggleExpanded) },
@@ -313,11 +359,22 @@ fun SarahStageHost(
 
             HorizontalDivider(color = atmosphere.border.copy(alpha = 0.45f))
 
-            // Dynamic Scene Content
+            // Dynamic Scene Content (slides smoothly when entering Terminal Mode)
             AnimatedContent(
                 targetState = activeScene.scene,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "stage_scene_content"
+                transitionSpec = {
+                    if (targetState == SceneType.TERMINAL) {
+                        (slideInVertically(tween(260)) { it / 4 } + fadeIn(tween(220))) togetherWith
+                            (slideOutVertically(tween(180)) { -it / 5 } + fadeOut(tween(180)))
+                    } else {
+                        fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                    }
+                },
+                label = "stage_scene_content",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = if (stageState.isExpanded) 460.dp else 270.dp)
+                    .verticalScroll(rememberScrollState())
             ) { sceneType ->
                 when (sceneType) {
                     SceneType.CONFIRM -> {
@@ -372,122 +429,34 @@ fun SarahStageHost(
 
                     SceneType.TERMINAL -> {
                         var cmdInput by remember { mutableStateOf("") }
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.testTag("stage_scene_terminal")
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = cmdInput,
-                                    onValueChange = { cmdInput = it },
-                                    placeholder = { Text("status, health check, model inspect, ls...") },
-                                    singleLine = true,
-                                    leadingIcon = {
-                                        Icon(Icons.Rounded.Terminal, contentDescription = null, tint = CyanTertiary)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("stage_terminal_input")
-                                )
-                                Button(
-                                    onClick = {
-                                        val clean = cmdInput.trim()
-                                        if (clean.isNotEmpty()) {
-                                            cmdInput = ""
-                                            onUiEvent(UiEvent.ExecuteTerminal(clean))
-                                        }
-                                    },
-                                    enabled = cmdInput.isNotBlank(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = atmosphere.accentPrimary),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("stage_terminal_run_button")
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Execute terminal command")
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf("status", "health check", "model inspect", "uname -a", "skills list").forEach { quick ->
-                                    WarmActionChip(
-                                        label = quick,
-                                        accentColor = CyanTertiary,
-                                        onClick = { onUiEvent(UiEvent.ExecuteTerminal(quick)) },
-                                        modifier = Modifier.testTag("stage_terminal_quick_${quick.replace(' ', '_')}")
-                                    )
-                                }
-                            }
-
-                            if (terminalHistory.isEmpty()) {
-                                Text(
-                                    text = "Sandboxed Neural Terminal ready inside Stage. Tap a quick command or enter an allowlisted command.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = if (stageState.isExpanded) 320.dp else 180.dp)
-                                        .verticalScroll(rememberScrollState())
-                                ) {
-                                    terminalHistory.take(5).forEach { entry ->
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = atmosphere.surfaceElevated.copy(alpha = 0.92f),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (entry.exitCode == 0) atmosphere.border else MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = "${settings.terminalPrompt} ${entry.command}",
-                                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                                                        color = atmosphere.accentPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Text(
-                                                        text = "exit=${entry.exitCode} • ${entry.durationMs}ms",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                        color = if (entry.exitCode == 0) EmeraldHealthy else AmberSecondary
-                                                    )
-                                                }
-                                                Text(
-                                                    text = entry.output.take(700),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                        LaunchedEffect(stageDictationRevision) {
+                            if (stageDictationRevision > 0 && activeScene.scene == SceneType.TERMINAL) {
+                                cmdInput = stageDictatedText
                             }
                         }
+                        RetroTerminalStageView(
+                            cmdInput = cmdInput,
+                            onCmdInputChange = { cmdInput = it },
+                            terminalPrompt = settings.terminalPrompt,
+                            terminalHistory = terminalHistory,
+                            auditLogs = auditLogs,
+                            v2ActionLog = v2ActionLog,
+                            neuralLogEvents = neuralLogEvents,
+                            thermalState = thermalState,
+                            networkGate = networkGate,
+                            isExpanded = stageState.isExpanded,
+                            onExecuteCommand = { command -> onUiEvent(UiEvent.ExecuteTerminal(command)) }
+                        )
                     }
 
                     SceneType.MEMORY_MAP -> {
                         var queryText by remember { mutableStateOf("") }
+                        var showRawChunks by remember { mutableStateOf(false) }
+                        LaunchedEffect(stageDictationRevision) {
+                            if (stageDictationRevision > 0 && activeScene.scene == SceneType.MEMORY_MAP) {
+                                queryText = stageDictatedText
+                            }
+                        }
                         val filteredMemories = remember(memories, queryText) {
                             if (queryText.isBlank()) memories.take(6)
                             else memories.filter {
@@ -496,24 +465,38 @@ fun SarahStageHost(
                             }.take(8)
                         }
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.testTag("stage_scene_memory_map")
                         ) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                StatusPill(label = "${memories.size} Memories", color = atmosphere.accentPrimary)
-                                StatusPill(label = "${knowledgeTriples.size} KG Triples", color = CyanTertiary)
+                                WarmActionChip(
+                                    label = "Memory Stream",
+                                    accentColor = if (!showRawChunks) EmeraldHealthy else CyanTertiary,
+                                    onClick = { showRawChunks = false },
+                                    modifier = Modifier.testTag("stage_memory_tab_stream")
+                                )
+                                WarmActionChip(
+                                    label = "Chunks (${memories.size})",
+                                    accentColor = if (showRawChunks) atmosphere.accentPrimary else CyanTertiary,
+                                    onClick = { showRawChunks = true },
+                                    modifier = Modifier.testTag("stage_memory_tab_chunks")
+                                )
+                                StatusPill(label = "${knowledgeTriples.size} KG", color = CyanTertiary)
                                 modelMetrics?.let {
-                                    StatusPill(label = "${it.epochsTrained} Epochs", color = EmeraldHealthy)
+                                    StatusPill(label = "${it.epochsTrained} Ep", color = EmeraldHealthy)
                                 }
                             }
 
                             OutlinedTextField(
                                 value = queryText,
                                 onValueChange = { queryText = it },
-                                placeholder = { Text("Search memories & Knowledge Graph...") },
+                                placeholder = { Text("Search knowledge segments & memories...") },
                                 singleLine = true,
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                 modifier = Modifier
@@ -521,87 +504,76 @@ fun SarahStageHost(
                                     .testTag("stage_memory_search_input")
                             )
 
-                            if (knowledgeTriples.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    knowledgeTriples.takeLast(6).reversed().forEach { triple ->
-                                        Surface(
-                                            onClick = {
-                                                onUiEvent(
-                                                    UiEvent.AskSarah(
-                                                        "Tell me how '${triple.subject}' connects to '${triple.obj}' in my memory."
-                                                    )
-                                                )
-                                            },
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = CyanTertiary.copy(alpha = 0.14f),
-                                            border = BorderStroke(1.dp, CyanTertiary.copy(alpha = 0.45f)),
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Text(
-                                                text = "${triple.subject} → ${triple.obj}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = CyanTertiary,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            if (!showRawChunks) {
+                                MemoryStreamVisualizer(
+                                    knowledgeTriples = knowledgeTriples,
+                                    memories = memories,
+                                    networkGate = networkGate,
+                                    atmosphere = atmosphere,
+                                    isExpanded = stageState.isExpanded,
+                                    queryText = queryText,
+                                    isCloudSyncing = isCloudSyncing,
+                                    cloudSyncSummary = cloudSyncSummary,
+                                    onInspectSegment = { segment ->
+                                        onUiEvent(
+                                            UiEvent.AskSarah(
+                                                "Summarize my cloud-synced knowledge graph segment '${segment.segmentKey}' (${segment.entries.size} attributes)."
                                             )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (filteredMemories.isEmpty()) {
-                                Text(
-                                    text = "No matching memories yet. Keep talking or run replay consolidation.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onTriggerConsolidate = { onUiEvent(UiEvent.TriggerSelfImprovement) }
                                 )
                             } else {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = if (stageState.isExpanded) 280.dp else 160.dp)
-                                        .verticalScroll(rememberScrollState())
-                                ) {
-                                    filteredMemories.forEach { mem ->
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = atmosphere.surfaceElevated,
-                                            border = BorderStroke(1.dp, atmosphere.border),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                if (filteredMemories.isEmpty()) {
+                                    Text(
+                                        text = "No matching memories yet. Keep talking or run replay consolidation.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = if (stageState.isExpanded) 280.dp else 140.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        filteredMemories.forEach { mem ->
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = atmosphere.surfaceElevated,
+                                                border = BorderStroke(1.dp, atmosphere.border),
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "[${mem.source.uppercase(Locale.US)}]",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                        color = atmosphere.accentPrimary
-                                                    )
-                                                    Text(
-                                                        text = mem.content.take(140),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                IconButton(
-                                                    onClick = { onUiEvent(UiEvent.DeleteMemory(mem.id)) },
-                                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                                Row(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.DeleteOutline,
-                                                        contentDescription = "Delete memory",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "[${mem.source.uppercase(Locale.US)}]" + if (mem.syncedToCloud) " • CLOUD" else "",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = if (mem.syncedToCloud) EmeraldHealthy else atmosphere.accentPrimary
+                                                        )
+                                                        Text(
+                                                            text = mem.content.take(140),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { onUiEvent(UiEvent.DeleteMemory(mem.id)) },
+                                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.DeleteOutline,
+                                                            contentDescription = "Delete memory",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -640,12 +612,35 @@ fun SarahStageHost(
 
                     SceneType.GITHUB, SceneType.CODE -> {
                         var repoSearch by remember { mutableStateOf("") }
+                        var showActivityFeed by remember(githubState.selectedRepo?.fullName, githubState.repos.size, githubState.activitySnapshot != null) {
+                            mutableStateOf(githubState.activitySnapshot != null || githubState.repos.isEmpty())
+                        }
+                        LaunchedEffect(stageDictationRevision) {
+                            if (
+                                stageDictationRevision > 0 &&
+                                (activeScene.scene == SceneType.GITHUB || activeScene.scene == SceneType.CODE)
+                            ) {
+                                repoSearch = stageDictatedText
+                            }
+                        }
+                        LaunchedEffect(sceneType, githubState.selectedRepo?.fullName) {
+                            if (
+                                sceneType == SceneType.GITHUB &&
+                                githubState.activitySnapshot == null &&
+                                !githubState.isActivityLoading &&
+                                !networkGate.localOnlyEnabled &&
+                                settings.allowGithubAccess &&
+                                (settings.hasGithubToken || settings.watchedGithubRepos.isNotEmpty() || githubState.selectedRepo != null)
+                            ) {
+                                onUiEvent(UiEvent.RefreshGithubActivity)
+                            }
+                        }
                         val openFile = githubState.openFileName
                         val openCode = githubState.openFileContent
                         val snippet = stageState.inspectedCodeSnippet
                         val clipboard = LocalClipboardManager.current
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.testTag(if (sceneType == SceneType.CODE) "stage_scene_code" else "stage_scene_github")
                         ) {
                             if (snippet != null && (sceneType == SceneType.CODE || (openFile == null && githubState.selectedRepo == null))) {
@@ -717,7 +712,7 @@ fun SarahStageHost(
                                 OutlinedTextField(
                                     value = repoSearch,
                                     onValueChange = { repoSearch = it },
-                                    placeholder = { Text("Search GitHub repos (e.g. kotlin compose)...") },
+                                    placeholder = { Text("Search GitHub or enter owner/repo...") },
                                     singleLine = true,
                                     leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null, tint = CyanTertiary) },
                                     modifier = Modifier
@@ -730,6 +725,7 @@ fun SarahStageHost(
                                         if (clean.contains("/") && !clean.contains(" ")) {
                                             onUiEvent(UiEvent.OpenGithubRepoSlug(clean))
                                         } else if (clean.isNotEmpty()) {
+                                            showActivityFeed = false
                                             onUiEvent(UiEvent.SearchGithub(clean))
                                         } else {
                                             onUiEvent(UiEvent.LoadMyGithubRepos)
@@ -821,87 +817,276 @@ fun SarahStageHost(
                                     style = MaterialTheme.typography.titleSmall,
                                     color = atmosphere.accentPrimary
                                 )
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 170.dp)
-                                        .verticalScroll(rememberScrollState())
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    githubState.directoryItems.take(10).forEach { entry ->
+                                    listOf("Files", "Issues", "PRs", "Activity").forEachIndexed { idx, label ->
+                                        val active = githubState.selectedRepoSection == idx
                                         Surface(
-                                            onClick = { onUiEvent(UiEvent.OpenGithubFilePath(entry.path)) },
+                                            onClick = { onUiEvent(UiEvent.SelectGithubRepoSection(idx)) },
                                             shape = RoundedCornerShape(10.dp),
-                                            color = atmosphere.surfaceElevated,
+                                            color = if (active) atmosphere.accentPrimary.copy(alpha = 0.2f) else atmosphere.surfaceElevated,
+                                            border = BorderStroke(1.dp, if (active) atmosphere.accentPrimary else atmosphere.border),
                                             modifier = Modifier
-                                                .fillMaxWidth()
+                                                .weight(1f)
                                                 .minimumInteractiveComponentSize()
+                                                .testTag("stage_github_repo_section_$idx")
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = "${if (entry.type == "dir") "DIR" else "FILE"}  ${entry.name}",
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (active) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)
+                                            )
                                         }
                                     }
                                 }
-                            } else if (githubState.repos.isNotEmpty()) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 180.dp)
-                                        .verticalScroll(rememberScrollState())
-                                ) {
-                                    githubState.repos.take(6).forEach { r ->
-                                        Surface(
-                                            onClick = { onUiEvent(UiEvent.OpenGithubRepoSlug(r.fullName)) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = atmosphere.surfaceElevated,
-                                            border = BorderStroke(1.dp, atmosphere.border),
+
+                                when (githubState.selectedRepoSection) {
+                                    3 -> {
+                                        GitHubActivityFeedCard(
+                                            snapshot = githubState.activitySnapshot,
+                                            isLoading = githubState.isActivityLoading,
+                                            error = githubState.activityError,
+                                            localOnlyLocked = networkGate.localOnlyEnabled,
+                                            hasToken = settings.hasGithubToken,
+                                            onRefresh = { onUiEvent(UiEvent.RefreshGithubActivity) },
+                                            onOpenRepoSlug = { slug -> onUiEvent(UiEvent.OpenGithubRepoSlug(slug)) },
+                                            onAskSarahAboutActivity = { prompt -> onUiEvent(UiEvent.AskSarah(prompt)) },
+                                            compactStageMode = !stageState.isExpanded,
+                                            atmosphere = atmosphere
+                                        )
+                                    }
+                                    1 -> {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .minimumInteractiveComponentSize()
+                                                .heightIn(max = if (stageState.isExpanded) 260.dp else 150.dp)
+                                                .verticalScroll(rememberScrollState())
                                         ) {
-                                            Column(modifier = Modifier.padding(10.dp)) {
+                                            if (githubState.issues.isEmpty()) {
                                                 Text(
-                                                    text = "${r.fullName} (★${r.stars})",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = atmosphere.accentPrimary
+                                                    text = "No open issues loaded for ${repo.fullName}.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
-                                                r.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                                                    Text(
-                                                        text = desc,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
+                                            } else {
+                                                githubState.issues.take(10).forEach { issue ->
+                                                    Surface(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = atmosphere.surfaceElevated,
+                                                        border = BorderStroke(1.dp, atmosphere.border),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Column(modifier = Modifier.padding(8.dp)) {
+                                                            Text(
+                                                                text = "#${issue.number} ${issue.title}",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                color = MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "${issue.state.uppercase(Locale.US)} • @${issue.user?.login ?: "unknown"}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = AmberSecondary
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    2 -> {
+                                        val summary = githubState.prActivitySummary
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = if (stageState.isExpanded) 260.dp else 150.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            if (summary == null) {
+                                                Text(
+                                                    text = "Loading PR activity for ${repo.fullName}...",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = summary.headline,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = CyanTertiary
+                                                )
+                                                summary.pullRequests.take(8).forEach { pr ->
+                                                    Surface(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = atmosphere.surfaceElevated,
+                                                        border = BorderStroke(1.dp, atmosphere.border),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Column(modifier = Modifier.padding(8.dp)) {
+                                                            Text(
+                                                                text = "#${pr.number} ${pr.title}",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                color = MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "@${pr.user?.login ?: "unknown"} • ${if (!pr.mergedAt.isNullOrBlank()) "MERGED" else pr.state.uppercase(Locale.US)}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = EmeraldHealthy
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 170.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            githubState.directoryItems.take(10).forEach { entry ->
+                                                Surface(
+                                                    onClick = { onUiEvent(UiEvent.OpenGithubFilePath(entry.path)) },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = atmosphere.surfaceElevated,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .minimumInteractiveComponentSize()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "${if (entry.type == "dir") "DIR" else "FILE"}  ${entry.name}",
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             } else {
-                                Text(
-                                    text = activeScene.subtitle.ifBlank {
-                                        "Enter an `owner/repo` slug or keyword above to inspect code & PRs directly on Stage."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        onClick = { showActivityFeed = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (showActivityFeed) atmosphere.accentPrimary.copy(alpha = 0.2f) else atmosphere.surfaceElevated,
+                                        border = BorderStroke(1.dp, if (showActivityFeed) atmosphere.accentPrimary else atmosphere.border),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("stage_github_tab_activity")
+                                    ) {
+                                        Text(
+                                            text = "Activity & Status",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (showActivityFeed) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = { showActivityFeed = false },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (!showActivityFeed) atmosphere.accentPrimary.copy(alpha = 0.2f) else atmosphere.surfaceElevated,
+                                        border = BorderStroke(1.dp, if (!showActivityFeed) atmosphere.accentPrimary else atmosphere.border),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("stage_github_tab_repos")
+                                    ) {
+                                        Text(
+                                            text = if (githubState.repos.isEmpty()) "Repositories" else "Repos (${githubState.repos.size})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (!showActivityFeed) atmosphere.accentPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                }
+
+                                if (showActivityFeed) {
+                                    GitHubActivityFeedCard(
+                                        snapshot = githubState.activitySnapshot,
+                                        isLoading = githubState.isActivityLoading,
+                                        error = githubState.activityError,
+                                        localOnlyLocked = networkGate.localOnlyEnabled,
+                                        hasToken = settings.hasGithubToken,
+                                        onRefresh = { onUiEvent(UiEvent.RefreshGithubActivity) },
+                                        onOpenRepoSlug = { slug -> onUiEvent(UiEvent.OpenGithubRepoSlug(slug)) },
+                                        onAskSarahAboutActivity = { prompt -> onUiEvent(UiEvent.AskSarah(prompt)) },
+                                        compactStageMode = !stageState.isExpanded,
+                                        atmosphere = atmosphere
+                                    )
+                                } else if (githubState.repos.isNotEmpty()) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 180.dp)
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        githubState.repos.take(6).forEach { r ->
+                                            Surface(
+                                                onClick = { onUiEvent(UiEvent.OpenGithubRepoSlug(r.fullName)) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = atmosphere.surfaceElevated,
+                                                border = BorderStroke(1.dp, atmosphere.border),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .minimumInteractiveComponentSize()
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp)) {
+                                                    Text(
+                                                        text = "${r.fullName} (★${r.stars})",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = atmosphere.accentPrimary
+                                                    )
+                                                    r.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                                        Text(
+                                                            text = desc,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = activeScene.subtitle.ifBlank {
+                                            "Enter an `owner/repo` slug or keyword above to inspect code, commits & PRs directly on Stage."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
 
                     SceneType.WEB_RESEARCH -> {
                         var webQuery by remember { mutableStateOf("") }
+                        LaunchedEffect(stageDictationRevision) {
+                            if (stageDictationRevision > 0 && activeScene.scene == SceneType.WEB_RESEARCH) {
+                                webQuery = stageDictatedText
+                            }
+                        }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.testTag("stage_scene_web_research")
@@ -1510,6 +1695,12 @@ fun SarahStageHost(
                     SceneType.COMPOSE -> {
                         val draft = stageState.activeDraft
                         var bodyText by remember(draft?.id) { mutableStateOf(draft?.body.orEmpty()) }
+                        LaunchedEffect(stageDictationRevision) {
+                            if (stageDictationRevision > 0 && activeScene.scene == SceneType.COMPOSE) {
+                                bodyText = stageDictatedText
+                                draft?.let { onUiEvent(UiEvent.UpdateDraftBody(it.id, stageDictatedText)) }
+                            }
+                        }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.testTag("stage_scene_compose")
@@ -1629,6 +1820,11 @@ fun SarahStageHost(
                             mutableStateOf(stageState.societyReport?.domain ?: FutureSocietyDomain.TRUTH_SHIELD)
                         }
                         var societyInput by remember { mutableStateOf("") }
+                        LaunchedEffect(stageDictationRevision) {
+                            if (stageDictationRevision > 0 && activeScene.scene == SceneType.TABLE_CHART) {
+                                societyInput = stageDictatedText
+                            }
+                        }
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.testTag("stage_scene_table_chart")
@@ -1854,6 +2050,21 @@ fun SarahStageHost(
                     }
                 }
             }
+
+            StageVoiceInputDock(
+                activeScene = activeScene.scene,
+                atmosphere = atmosphere,
+                voiceState = voiceState,
+                voiceInteractionPipeline = voiceInteractionPipeline,
+                activeDraftId = stageState.activeDraft?.id,
+                activeDraftBody = stageState.activeDraft?.body.orEmpty(),
+                onDictateToSceneField = { dictated ->
+                    stageDictatedText = dictated
+                    stageDictationRevision += 1
+                },
+                onRouteSceneEvent = onUiEvent,
+                onSubmitNaturalLanguage = onSubmitNaturalLanguage
+            )
         }
     }
 }

@@ -113,6 +113,8 @@ fun WorkspaceScreen(
     onSelectRepoSection: (Int) -> Unit = {},
     onLoadRepoIssues: (GitHubRepoDto, String) -> Unit = { _, _ -> },
     onLoadRepoPrSummary: (GitHubRepoDto, String) -> Unit = { _, _ -> },
+    onRefreshGithubActivity: () -> Unit = {},
+    onAskSarahAboutGithub: (String) -> Unit = {},
     onRunWebResearch: (String) -> Unit,
     onRefineBrowserContent: (url: String, title: String, visibleText: String) -> Unit = { _, _, _ -> },
     onIndexDocument: (Uri) -> Unit,
@@ -167,6 +169,7 @@ fun WorkspaceScreen(
                 0 -> GitHubWorkspaceTab(
                     state = githubState,
                     hasToken = settings.hasGithubToken,
+                    localOnlyLocked = settings.localOnlyMode,
                     onSaveToken = onSaveGithubToken,
                     onLoadMyRepos = onLoadMyRepos,
                     onSearchPublic = onSearchPublicRepos,
@@ -174,7 +177,9 @@ fun WorkspaceScreen(
                     onOpenFile = onOpenFile,
                     onSelectRepoSection = onSelectRepoSection,
                     onLoadRepoIssues = onLoadRepoIssues,
-                    onLoadRepoPrSummary = onLoadRepoPrSummary
+                    onLoadRepoPrSummary = onLoadRepoPrSummary,
+                    onRefreshActivity = onRefreshGithubActivity,
+                    onAskSarahAboutActivity = onAskSarahAboutGithub
                 )
 
                 1 -> LiveWebWorkspaceTab(
@@ -209,6 +214,7 @@ fun WorkspaceScreen(
 private fun GitHubWorkspaceTab(
     state: GitHubBrowserState,
     hasToken: Boolean,
+    localOnlyLocked: Boolean = false,
     onSaveToken: (String) -> Unit,
     onLoadMyRepos: () -> Unit,
     onSearchPublic: (String) -> Unit,
@@ -216,7 +222,9 @@ private fun GitHubWorkspaceTab(
     onOpenFile: (GitHubContentDto) -> Unit,
     onSelectRepoSection: (Int) -> Unit = {},
     onLoadRepoIssues: (GitHubRepoDto, String) -> Unit = { _, _ -> },
-    onLoadRepoPrSummary: (GitHubRepoDto, String) -> Unit = { _, _ -> }
+    onLoadRepoPrSummary: (GitHubRepoDto, String) -> Unit = { _, _ -> },
+    onRefreshActivity: () -> Unit = {},
+    onAskSarahAboutActivity: (String) -> Unit = {}
 ) {
     var patInput by remember { mutableStateOf("") }
     var searchInput by remember { mutableStateOf("") }
@@ -344,6 +352,31 @@ private fun GitHubWorkspaceTab(
                 ) {
                     Text("Find", color = MaterialTheme.colorScheme.onTertiary)
                 }
+            }
+        }
+
+        if (state.selectedRepo == null && (state.activitySnapshot != null || state.isActivityLoading || state.activityError != null || hasToken)) {
+            item {
+                com.example.ui.components.GitHubActivityFeedCard(
+                    snapshot = state.activitySnapshot,
+                    isLoading = state.isActivityLoading,
+                    error = state.activityError,
+                    localOnlyLocked = localOnlyLocked,
+                    hasToken = hasToken,
+                    onRefresh = onRefreshActivity,
+                    onOpenRepoSlug = { slug ->
+                        val found = state.repos.firstOrNull { it.fullName.equals(slug, ignoreCase = true) }
+                            ?: GitHubRepoDto(
+                                id = slug.hashCode().toLong(),
+                                name = slug.substringAfter('/', slug),
+                                fullName = slug,
+                                htmlUrl = "https://github.com/$slug"
+                            )
+                        onOpenRepo(found, "")
+                    },
+                    onAskSarahAboutActivity = onAskSarahAboutActivity,
+                    compactStageMode = false
+                )
             }
         }
 
@@ -491,13 +524,13 @@ private fun GitHubWorkspaceTab(
                 }
             }
 
-            // Repo Section Switcher: Files | Issues | PR Activity
+            // Repo Section Switcher: Files | Issues | PRs | Activity
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("Files", "Issues", "PR Activity").forEachIndexed { idx, label ->
+                    listOf("Files", "Issues", "PRs", "Activity").forEachIndexed { idx, label ->
                         val active = state.selectedRepoSection == idx
                         Surface(
                             onClick = { onSelectRepoSection(idx) },
@@ -513,7 +546,7 @@ private fun GitHubWorkspaceTab(
                                 text = label,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (active) CoralPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
                             )
                         }
                     }
@@ -765,6 +798,26 @@ private fun GitHubWorkspaceTab(
                                 )
                             }
                         }
+                    }
+                }
+
+                3 -> {
+                    item {
+                        com.example.ui.components.GitHubActivityFeedCard(
+                            snapshot = state.activitySnapshot,
+                            isLoading = state.isActivityLoading,
+                            error = state.activityError,
+                            localOnlyLocked = localOnlyLocked,
+                            hasToken = hasToken,
+                            onRefresh = onRefreshActivity,
+                            onOpenRepoSlug = { slug ->
+                                val found = state.repos.firstOrNull { it.fullName.equals(slug, ignoreCase = true) }
+                                    ?: state.selectedRepo
+                                if (found != null) onOpenRepo(found, "")
+                            },
+                            onAskSarahAboutActivity = onAskSarahAboutActivity,
+                            compactStageMode = false
+                        )
                     }
                 }
 

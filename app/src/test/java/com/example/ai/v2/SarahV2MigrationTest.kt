@@ -5,12 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -25,13 +28,34 @@ import com.example.ai.SarahConversationalAction
 import com.example.ai.SarahConversationalRouter
 import com.example.ai.SarahModelInstaller
 import com.example.ai.SarahNeuralEngine
+import com.example.ai.SynapticEventType
+import com.example.ai.SynapticFiringEvent
+import com.example.ai.VoiceInteractionState
+import com.example.ai.VoicePhase
 import com.example.core.security.SarahCryptoManager
 import com.example.core.security.SarahSettingsState
+import com.example.data.local.AuditLogEntity
 import com.example.data.local.MemoryChunkEntity
+import com.example.data.local.TerminalHistoryEntity
+import com.example.integrations.GitHubActivityCategory
+import com.example.integrations.GitHubActivityItem
+import com.example.integrations.GitHubCiHealth
 import com.example.integrations.GitHubService
+import com.example.integrations.GitHubWorkspaceActivitySnapshot
+import com.example.integrations.RepoStatusUpdate
 import com.example.integrations.WebResearchTool
+import com.example.ui.GitHubBrowserState
 import com.example.ui.auth.AuthScreen
+import com.example.ui.components.CognitiveActivityKind
+import com.example.ui.components.MemoryStreamFilterMode
+import com.example.ui.components.NeuralPulseState
+import com.example.ui.components.RetroLogFilter
 import com.example.ui.components.SarahStageHost
+import com.example.ui.components.StageVoiceRouteKind
+import com.example.ui.components.buildCloudKnowledgeGraphSegments
+import com.example.ui.components.buildRetroSystemLogFeed
+import com.example.ui.components.computeNeuralPulseState
+import com.example.ui.components.resolveStageVoiceNaturalLanguage
 import com.example.ui.screens.SarahHubScreen
 import com.example.ui.theme.SarahAtmospherePresets
 import com.example.ui.theme.SarahTheme
@@ -856,5 +880,608 @@ class SarahV2MigrationTest {
         composeRule.onNodeWithTag("noir_confirm_18_button").performClick()
         composeRule.waitForIdle()
         assertTrue(adultConfirmed)
+    }
+
+    @Test
+    fun computeNeuralPulseState_mapsBackgroundCognitiveActivityAndDynamicIntensity() {
+        val idle = computeNeuralPulseState()
+        assertEquals(CognitiveActivityKind.IDLE, idle.activityKind)
+        assertFalse(idle.isActive)
+        assertEquals(0, idle.activeProcessCount)
+        assertTrue(idle.intensity < 0.25f)
+
+        val learningBurst = SynapticFiringEvent(
+            sequenceNumber = 42L,
+            type = SynapticEventType.HEBBIAN_OJA,
+            expertLabel = "Hebbian",
+            conceptLabel = "NeuralPulse",
+            activeNeurons = 24,
+            totalNeurons = 64,
+            confidence = 0.92f,
+            synapticEnergy = 0.85f
+        )
+        val learning = computeNeuralPulseState(
+            isMlpRunning = true,
+            isSyncing = true,
+            latestSynapticEvent = learningBurst
+        )
+        assertEquals(CognitiveActivityKind.LEARNING, learning.activityKind)
+        assertTrue(learning.isActive)
+        assertEquals(2, learning.activeProcessCount)
+        assertEquals(42L, learning.synapticSequence)
+        assertTrue(learning.intensity > idle.intensity)
+        assertTrue(learning.intensity in 0.7f..1.0f)
+
+        val consolidation = computeNeuralPulseState(isPruning = true)
+        assertEquals(CognitiveActivityKind.MEMORY_CONSOLIDATION, consolidation.activityKind)
+        assertTrue(consolidation.isActive)
+
+        val thinking = computeNeuralPulseState(isGenerating = true, activeTracesCount = 3)
+        assertEquals(CognitiveActivityKind.THINKING, thinking.activityKind)
+        assertTrue(thinking.intensity >= 0.9f)
+    }
+
+    @Test
+    fun sarahHubScreen_rendersAmbientNeuralPulseLayersDuringBackgroundProcessing() {
+        composeRule.setContent {
+            SarahTheme {
+                SarahHubScreen(
+                    messages = emptyList(),
+                    isGenerating = false,
+                    streamingText = "",
+                    activeTraces = emptyList(),
+                    modelMetrics = null,
+                    isOnline = true,
+                    unreadNoticesCount = 0,
+                    settings = SarahSettingsState(localOnlyMode = false, sassLevel = 2),
+                    onSendMessage = { _, _, _, _ -> },
+                    onFeedback = { _, _ -> },
+                    onToggleVoiceAutoSpeak = {},
+                    onOpenNotices = {},
+                    neuralPulse = NeuralPulseState(
+                        activityKind = CognitiveActivityKind.LEARNING,
+                        intensity = 0.84f,
+                        activeProcessCount = 2,
+                        synapticSequence = 9L
+                    )
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sarah_uhd_ambient_backdrop").assertIsDisplayed()
+        composeRule.onNodeWithTag("ambient_neural_pulse_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("sarah_uhd_living_orb").assertIsDisplayed()
+    }
+
+    @Test
+    fun stageVoiceRouter_mapsNaturalLanguageCommandsAndPromptsAcrossScenes() {
+        val termResult = resolveStageVoiceNaturalLanguage(
+            activeScene = SceneType.TERMINAL,
+            rawTranscript = "Hey Sarah, run status"
+        )
+        assertEquals(StageVoiceRouteKind.TERMINAL_COMMAND, termResult.routeKind)
+        assertEquals(UiEvent.ExecuteTerminal("status"), termResult.uiEvent)
+
+        val webResult = resolveStageVoiceNaturalLanguage(
+            activeScene = SceneType.WEB_RESEARCH,
+            rawTranscript = "Sarah search web for quantum battery breakthroughs"
+        )
+        assertEquals(StageVoiceRouteKind.WEB_SEARCH, webResult.routeKind)
+        assertEquals(UiEvent.RunWebResearch("quantum battery breakthroughs"), webResult.uiEvent)
+
+        val githubResult = resolveStageVoiceNaturalLanguage(
+            activeScene = SceneType.GITHUB,
+            rawTranscript = "open repo octocat/hello-world"
+        )
+        assertEquals(StageVoiceRouteKind.GITHUB_QUERY, githubResult.routeKind)
+        assertEquals(UiEvent.OpenGithubRepoSlug("octocat/hello-world"), githubResult.uiEvent)
+
+        val draftResult = resolveStageVoiceNaturalLanguage(
+            activeScene = SceneType.COMPOSE,
+            rawTranscript = "append See you at five",
+            activeDraftId = "draft-1",
+            existingDraftBody = "On my way."
+        )
+        assertEquals(StageVoiceRouteKind.DRAFT_DICTATION, draftResult.routeKind)
+        assertEquals(UiEvent.UpdateDraftBody("draft-1", "On my way. See you at five"), draftResult.uiEvent)
+
+        val societyResult = resolveStageVoiceNaturalLanguage(
+            activeScene = SceneType.TABLE_CHART,
+            rawTranscript = "verify claim Electric buses reduce urban emissions"
+        )
+        assertEquals(StageVoiceRouteKind.SOCIETY_BRIEF, societyResult.routeKind)
+        assertEquals(
+            UiEvent.RunFutureSocietyBrief(FutureSocietyDomain.TRUTH_SHIELD, "Electric buses reduce urban emissions"),
+            societyResult.uiEvent
+        )
+
+        val chatResult = resolveStageVoiceNaturalLanguage(
+            activeScene = SceneType.TERMINAL,
+            rawTranscript = "Hey Sarah explain why thermal load spiked"
+        )
+        assertEquals(StageVoiceRouteKind.NATURAL_CHAT, chatResult.routeKind)
+        assertEquals(UiEvent.AskSarah("explain why thermal load spiked"), chatResult.uiEvent)
+    }
+
+    @Test
+    fun sarahStageHost_voiceToTextDock_submitsNaturalLanguageAndFeedsSceneFields() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        val director = SceneDirector()
+        director.open(SceneRequest(SceneType.TERMINAL, title = "Sandboxed Terminal"))
+
+        val submittedPrompts = mutableListOf<String>()
+        val executedCommands = mutableListOf<String>()
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahStageHost(
+                    stageState = director.state.value,
+                    thermalState = governor.state.value,
+                    networkGate = NetworkGateSnapshot(localOnlyEnabled = false),
+                    settings = SarahSettingsState(localOnlyMode = false, sassLevel = 2),
+                    benchReport = null,
+                    isRunningBench = false,
+                    atmosphere = SarahAtmospherePresets.WarmHearth,
+                    voiceState = VoiceInteractionState(
+                        phase = VoicePhase.LISTENING,
+                        isListening = true,
+                        rmsDb = 6f,
+                        partialTranscript = "health check"
+                    ),
+                    onUiEvent = { ev ->
+                        if (ev is UiEvent.ExecuteTerminal) executedCommands += ev.command
+                    },
+                    onLaunchSkillSurface = {},
+                    onShareText = {},
+                    onSubmitNaturalLanguage = { prompt, _ ->
+                        submittedPrompts += prompt
+                    }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stage_voice_input_dock").assertIsDisplayed()
+        composeRule.onNodeWithTag("stage_voice_mic_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("stage_voice_level_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("stage_voice_text_input").assertTextContains("health check")
+
+        // Sending in NATURAL_ASSISTANT mode executes the allowlisted terminal voice command
+        composeRule.onNodeWithTag("stage_voice_send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("health check"), executedCommands)
+
+        // Typing free-form natural language routes straight to Sarah
+        composeRule.onNodeWithTag("stage_voice_text_input").performTextInput("Summarize this terminal output")
+        composeRule.onNodeWithTag("stage_voice_send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("Summarize this terminal output"), submittedPrompts)
+
+        // Switching to Scene Field mode feeds dictated/entered text straight into the active Stage input
+        composeRule.onNodeWithTag("stage_voice_target_chip").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stage_voice_text_input").performTextInput("uname -a")
+        composeRule.onNodeWithTag("stage_voice_send_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stage_terminal_input").assertTextContains("uname -a")
+        composeRule.onNodeWithTag("stage_terminal_run_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(executedCommands.contains("uname -a"))
+    }
+
+    @Test
+    fun retroSystemLogFeed_mergesFiltersAndSearchesAuditGovernorAndNeuralLogs() {
+        val audits = listOf(
+            AuditLogEntity(
+                id = "a1",
+                userId = "u1",
+                action = "model_prune",
+                pipeline = "NeuralAdmin",
+                detail = "Pruned 12 near-zero weights",
+                status = "ok",
+                latencyMs = 9L,
+                integrityHash = "abcdef1234567890",
+                createdAtMs = 3000L
+            )
+        )
+        val govLogs = listOf(
+            ActionLogEntry(
+                id = "g1",
+                timestampMs = 4000L,
+                lane = InferenceLane.LANE_0_REFLEX,
+                action = "terminal:status",
+                tier = ToolPermissionTier.TIER_A_AUTO,
+                outcome = "ok",
+                latencyMs = 3L,
+                bytesOut = 0L
+            )
+        )
+        val neuralEvents = listOf(
+            SynapticFiringEvent(
+                id = "n1",
+                sequenceNumber = 7L,
+                timestampMs = 5000L,
+                type = SynapticEventType.HEBBIAN_OJA,
+                expertLabel = "SystemTerminal",
+                conceptLabel = "KernelHealth",
+                activeNeurons = 18,
+                totalNeurons = 64,
+                confidence = 0.94f,
+                synapticEnergy = 0.72f
+            )
+        )
+
+        val all = buildRetroSystemLogFeed(audits, govLogs, neuralEvents, RetroLogFilter.ALL)
+        assertEquals(3, all.size)
+        assertEquals(5000L, all.first().timestampMs)
+
+        val auditOnly = buildRetroSystemLogFeed(audits, govLogs, neuralEvents, RetroLogFilter.AUDIT)
+        assertEquals(1, auditOnly.size)
+        assertTrue(auditOnly.first().summary.contains("model_prune"))
+
+        val searchMatched = buildRetroSystemLogFeed(audits, govLogs, neuralEvents, RetroLogFilter.ALL, query = "abcdef12")
+        assertEquals(1, searchMatched.size)
+        assertEquals(RetroLogFilter.AUDIT, searchMatched.first().source)
+    }
+
+    @Test
+    fun sarahStageHost_retroTerminalMode_slidesInExecutesAdminCommandsAndDisplaysSystemLogs() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        val director = SceneDirector()
+        director.open(SceneRequest(SceneType.DIAGNOSTICS, title = "Hardware & Bench"))
+
+        val executedCmds = mutableListOf<String>()
+        val terminalHistory = listOf(
+            TerminalHistoryEntity(
+                id = 1L,
+                userId = "u1",
+                command = "status",
+                output = "Core Engine: Sarah-Neural-v1 (Healthy=true)",
+                exitCode = 0,
+                durationMs = 4L
+            )
+        )
+        val auditLogs = listOf(
+            AuditLogEntity(
+                id = "aud-1",
+                userId = "u1",
+                action = "vault_check",
+                pipeline = "CryptoAdmin",
+                detail = "AES-256-GCM integrity verified",
+                status = "ok",
+                latencyMs = 2L,
+                integrityHash = "98765432fedcba01"
+            )
+        )
+        val actionLogs = listOf(
+            ActionLogEntry(
+                lane = InferenceLane.LANE_0_REFLEX,
+                action = "stage:terminal_boot",
+                tier = ToolPermissionTier.TIER_A_AUTO,
+                outcome = "ok",
+                latencyMs = 2L,
+                bytesOut = 0L
+            )
+        )
+
+        composeRule.setContent {
+            val stageState by director.state.collectAsState()
+            SarahTheme {
+                SarahStageHost(
+                    stageState = stageState,
+                    thermalState = governor.state.value,
+                    networkGate = NetworkGateSnapshot(localOnlyEnabled = true),
+                    settings = SarahSettingsState(localOnlyMode = true, sassLevel = 2),
+                    benchReport = null,
+                    isRunningBench = false,
+                    atmosphere = SarahAtmospherePresets.WarmHearth,
+                    terminalHistory = terminalHistory,
+                    auditLogs = auditLogs,
+                    v2ActionLog = actionLogs,
+                    onUiEvent = { ev ->
+                        when (ev) {
+                            is UiEvent.OpenScene -> director.open(SceneRequest(ev.scene, ev.title, ev.subtitle))
+                            is UiEvent.ExecuteTerminal -> executedCmds += ev.command
+                            UiEvent.GoBackScene -> director.goBack()
+                            UiEvent.CloseStage -> director.close()
+                            else -> Unit
+                        }
+                    },
+                    onLaunchSkillSurface = {},
+                    onShareText = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Slide Terminal Mode into SarahStageHost from the Stage header toggle
+        composeRule.onNodeWithTag("stage_terminal_mode_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stage_retro_terminal_chassis").assertIsDisplayed()
+        composeRule.onNodeWithTag("stage_retro_terminal_output").assertIsDisplayed()
+
+        // Cycle CRT phosphor palette and run an administrative quick command
+        composeRule.onNodeWithTag("stage_retro_phosphor_button").performClick()
+        composeRule.onNodeWithTag("stage_terminal_quick_audit_tail").performClick()
+        composeRule.waitForIdle()
+        assertTrue(executedCmds.contains("audit tail"))
+
+        // Switch to SYS LOGS tab, filter by AUDIT, and verify system log output
+        composeRule.onNodeWithTag("stage_terminal_tab_logs").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stage_retro_system_logs").assertIsDisplayed()
+        composeRule.onNodeWithTag("retro_log_filter_audit").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("CryptoAdmin: vault_check :: AES-256-GCM integrity verified").assertIsDisplayed()
+    }
+
+    @Test
+    fun memoryStreamSegments_groupsCloudSyncedKnowledgeGraphIntoKeyValueSummaries() {
+        val triples = listOf(
+            KnowledgeTriple(
+                subject = "Sarah",
+                predicate = "sync_protocol",
+                obj = "Firestore FedAvg",
+                weight = 0.94f,
+                source = "cloud_sync"
+            ),
+            KnowledgeTriple(
+                subject = "Sarah",
+                predicate = "privacy_shield",
+                obj = "AES-256-GCM Vault",
+                weight = 0.88f,
+                source = "firestore",
+                metadata = mapOf("syncedToCloud" to "true", "region" to "multi-region")
+            ),
+            KnowledgeTriple(
+                subject = "LocalCache",
+                predicate = "mode",
+                obj = "Offline Buffer",
+                weight = 0.65f,
+                source = "seed"
+            )
+        )
+        val memories = listOf(
+            MemoryChunkEntity(
+                id = "mem-sync-1",
+                userId = "u1",
+                content = "Sarah syncs verified user preferences safely",
+                source = "chat",
+                tagsCsv = "sarah,preferences",
+                vectorCsv = "0.2,0.4",
+                syncedToCloud = true
+            )
+        )
+
+        val cloudOnly = buildCloudKnowledgeGraphSegments(
+            knowledgeTriples = triples,
+            memories = memories,
+            filterMode = MemoryStreamFilterMode.CLOUD_SYNCED
+        )
+        assertEquals(1, cloudOnly.cloudSyncedSegmentCount)
+        assertEquals(1, cloudOnly.segments.size)
+        val sarahSeg = cloudOnly.segments.first()
+        assertEquals("Sarah", sarahSeg.segmentKey)
+        assertTrue(sarahSeg.entries.any { it.key == "SYNC PROTOCOL" && it.value == "Firestore FedAvg" })
+        assertTrue(sarahSeg.entries.any { it.key == "REGION" && it.value == "multi-region" })
+        assertTrue(sarahSeg.entries.any { it.key == "SYNC MEMORY" })
+
+        val allSegments = buildCloudKnowledgeGraphSegments(
+            knowledgeTriples = triples,
+            memories = memories,
+            filterMode = MemoryStreamFilterMode.ALL_SEGMENTS
+        )
+        assertEquals(2, allSegments.segments.size)
+
+        val queried = buildCloudKnowledgeGraphSegments(
+            knowledgeTriples = triples,
+            memories = memories,
+            query = "FedAvg",
+            filterMode = MemoryStreamFilterMode.CLOUD_SYNCED
+        )
+        assertEquals(1, queried.segments.size)
+    }
+
+    @Test
+    fun sarahStageHost_memoryStreamVisualizer_displaysScrollableKeyValueSegmentsAndSwitchesToChunks() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        val director = SceneDirector()
+        director.open(SceneRequest(SceneType.MEMORY_MAP, title = "Memory & Knowledge Graph"))
+
+        val askedPrompts = mutableListOf<String>()
+        val triples = listOf(
+            KnowledgeTriple(
+                subject = "Sarah",
+                predicate = "sync_engine",
+                obj = "Firestore FedAvg",
+                weight = 0.96f,
+                source = "cloud_sync"
+            ),
+            KnowledgeTriple(
+                subject = "OfflineNode",
+                predicate = "cache_policy",
+                obj = "Device Local Only",
+                weight = 0.55f,
+                source = "seed"
+            )
+        )
+        val memories = listOf(
+            MemoryChunkEntity(
+                id = "m-cloud-1",
+                userId = "u1",
+                content = "Verified preference for warm concise telemetry",
+                source = "chat",
+                tagsCsv = "sarah",
+                vectorCsv = "0.1,0.3",
+                syncedToCloud = true
+            )
+        )
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahStageHost(
+                    stageState = director.state.value,
+                    thermalState = governor.state.value,
+                    networkGate = NetworkGateSnapshot(localOnlyEnabled = false),
+                    settings = SarahSettingsState(localOnlyMode = false, sassLevel = 2),
+                    benchReport = null,
+                    isRunningBench = false,
+                    atmosphere = SarahAtmospherePresets.WarmHearth,
+                    memories = memories,
+                    knowledgeTriples = triples,
+                    isCloudSyncing = false,
+                    onUiEvent = { ev ->
+                        if (ev is UiEvent.AskSarah) askedPrompts += ev.prompt
+                    },
+                    onLaunchSkillSurface = {},
+                    onShareText = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stage_scene_memory_map").assertIsDisplayed()
+        composeRule.onNodeWithTag("stage_memory_stream_visualizer").assertIsDisplayed()
+        composeRule.onNodeWithTag("stage_memory_stream_list").assertIsDisplayed()
+        composeRule.onNodeWithTag("memory_stream_segment_sarah").assertIsDisplayed()
+        composeRule.onNodeWithText("Firestore FedAvg").assertIsDisplayed()
+
+        // Tap cloud-synced segment to ask Sarah about it
+        composeRule.onNodeWithTag("memory_stream_segment_sarah").performClick()
+        composeRule.waitForIdle()
+        assertTrue(askedPrompts.any { it.contains("Sarah") })
+
+        // Toggle filter to All Segments and confirm local segment appears
+        composeRule.onNodeWithTag("stage_memory_stream_filter_chip").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("memory_stream_segment_offlinenode").assertExists()
+
+        // Switch to raw Chunks tab cleanly
+        composeRule.onNodeWithTag("stage_memory_tab_chunks").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Verified preference for warm concise telemetry").assertIsDisplayed()
+    }
+
+    @Test
+    fun sarahStageHost_githubWorkspaceActivity_displaysStatusUpdatesFiltersAndRoutesActions() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val governor = ThermalGovernor(context)
+        val director = SceneDirector()
+        director.open(SceneRequest(SceneType.GITHUB, title = "GitHub Workspace"))
+
+        var refreshCount = 0
+        val openedRepos = mutableListOf<String>()
+        val askedPrompts = mutableListOf<String>()
+
+        val snapshot = GitHubWorkspaceActivitySnapshot(
+            authenticatedLogin = "alex",
+            scopeLabel = "@alex • 2 repos",
+            repoStatuses = listOf(
+                RepoStatusUpdate(
+                    repoFullName = "acme/sarah-ai",
+                    defaultBranch = "main",
+                    stars = 128,
+                    language = "Kotlin",
+                    ciHealth = GitHubCiHealth.PASSING,
+                    ciSummary = "Android CI passing on main",
+                    latestCommitSha = "f3a91c2",
+                    openIssuesCount = 3,
+                    openPrsCount = 2
+                ),
+                RepoStatusUpdate(
+                    repoFullName = "acme/neural-sync",
+                    defaultBranch = "main",
+                    stars = 64,
+                    language = "Kotlin",
+                    ciHealth = GitHubCiHealth.FAILING,
+                    ciSummary = "Gradle Tests failed on main",
+                    latestCommitSha = "9b11e40",
+                    openIssuesCount = 1,
+                    openPrsCount = 1
+                )
+            ),
+            activities = listOf(
+                GitHubActivityItem(
+                    id = "ci-1",
+                    category = GitHubActivityCategory.CI_STATUS,
+                    repoFullName = "acme/sarah-ai",
+                    badge = "CI PASS",
+                    title = "Android CI Workflow",
+                    detail = "main • SUCCESS",
+                    actor = "Actions",
+                    timestampIso = "2026-11-24T15:40:00Z"
+                ),
+                GitHubActivityItem(
+                    id = "commit-1",
+                    category = GitHubActivityCategory.COMMITS,
+                    repoFullName = "acme/neural-sync",
+                    badge = "COMMIT",
+                    title = "Optimize Hebbian sparse weights",
+                    detail = "9b11e40 on main",
+                    actor = "@alex",
+                    timestampIso = "2026-11-24T15:20:00Z"
+                )
+            ),
+            summaryHeadline = "@alex • 2 repos • 2 activities"
+        )
+
+        composeRule.setContent {
+            SarahTheme {
+                SarahStageHost(
+                    stageState = director.state.value,
+                    thermalState = governor.state.value,
+                    networkGate = NetworkGateSnapshot(localOnlyEnabled = false),
+                    settings = SarahSettingsState(localOnlyMode = false, allowGithubAccess = true, hasGithubToken = true),
+                    benchReport = null,
+                    isRunningBench = false,
+                    atmosphere = SarahAtmospherePresets.WarmHearth,
+                    githubState = GitHubBrowserState(
+                        authenticatedLogin = "alex",
+                        activitySnapshot = snapshot
+                    ),
+                    onUiEvent = { ev ->
+                        when (ev) {
+                            UiEvent.RefreshGithubActivity -> refreshCount += 1
+                            is UiEvent.OpenGithubRepoSlug -> openedRepos += ev.fullName
+                            is UiEvent.AskSarah -> askedPrompts += ev.prompt
+                            else -> Unit
+                        }
+                    },
+                    onLaunchSkillSurface = {},
+                    onShareText = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("stage_scene_github").assertIsDisplayed()
+        composeRule.onNodeWithTag("github_activity_feed_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("github_status_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("github_status_card_acme/sarah-ai").assertIsDisplayed()
+        composeRule.onNodeWithTag("github_activity_item_ci-1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Android CI Workflow").assertIsDisplayed()
+        composeRule.onNodeWithTag("github_activity_item_commit-1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Optimize Hebbian sparse weights").assertIsDisplayed()
+
+        // Filter to CI_STATUS only
+        composeRule.onNodeWithTag("github_activity_filter_ci_status").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("github_activity_item_ci-1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Optimize Hebbian sparse weights").assertDoesNotExist()
+
+        // Trigger refresh, open repo from status card, and ask Sarah from activity item
+        composeRule.onNodeWithTag("github_activity_refresh_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("github_status_card_acme/sarah-ai").performScrollTo().performClick()
+        composeRule.onNodeWithTag("github_activity_item_ci-1").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, refreshCount)
+        assertEquals(listOf("acme/sarah-ai"), openedRepos)
+        assertTrue(askedPrompts.any { it.contains("Android CI Workflow") && it.contains("acme/sarah-ai") })
     }
 }

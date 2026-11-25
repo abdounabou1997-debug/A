@@ -27,6 +27,8 @@ import com.example.integrations.GitHubProjectActivityService
 import com.example.integrations.GitHubPullRequestActivitySummary
 import com.example.integrations.GitHubRepoDto
 import com.example.integrations.GitHubService
+import com.example.integrations.GitHubWorkspaceActivityModule
+import com.example.integrations.GitHubWorkspaceActivitySnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,6 +98,7 @@ class SarahCognitiveOrchestrator(
         activityService = gitHubActivityService,
         neuralEngine = neuralEngine
     ),
+    val gitHubWorkspaceActivityModule: GitHubWorkspaceActivityModule = GitHubWorkspaceActivityModule(gitHubService),
     val webResearchTool: WebResearchTool = WebResearchTool(),
     val webService: WebResearchService = WebResearchService(webResearchTool),
     val storageIndexer: StorageIndexer = StorageIndexer(context),
@@ -2032,6 +2035,35 @@ class SarahCognitiveOrchestrator(
                 detail = "${repo.fullName}: ${summary.totalCount} PRs (${summary.openCount} open, ${summary.mergedCount} merged)",
                 status = "SUCCESS",
                 latencyMs = summary.latencyMs
+            )
+        }
+    }
+
+    suspend fun runGithubWorkspaceActivity(
+        userId: String,
+        focusRepo: GitHubRepoDto? = null
+    ): Result<GitHubWorkspaceActivitySnapshot> {
+        val settings = prefs.settingsFlow.first()
+        if (settings.localOnlyMode) {
+            return Result.failure(IllegalStateException("GitHub activity blocked: Local-Only Privacy Mode is active."))
+        }
+        if (!settings.allowGithubAccess) {
+            return Result.failure(IllegalStateException("GitHub access disabled in Admin Ops Security Policy."))
+        }
+        val pat = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat).ifBlank { null }
+        return gitHubWorkspaceActivityModule.fetchWorkspaceActivityFeed(
+            token = pat,
+            focusRepo = focusRepo,
+            watchedRepoSlugs = settings.watchedGithubRepos,
+            neuralEngine = neuralEngine
+        ).onSuccess { snap ->
+            recordAudit(
+                userId = userId,
+                action = "GITHUB_WORKSPACE_ACTIVITY",
+                pipeline = "GITHUB",
+                detail = "${snap.scopeLabel} (${snap.activities.size} activities, ${snap.repoStatuses.size} repo statuses)",
+                status = "SUCCESS",
+                latencyMs = snap.latencyMs
             )
         }
     }

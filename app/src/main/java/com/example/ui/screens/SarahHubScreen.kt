@@ -151,6 +151,7 @@ import com.example.ai.ModelWorkspaceMetrics
 import com.example.ai.PersonalityDriverSnapshot
 import com.example.ai.SarahChatMessage
 import com.example.ai.SensorAffectSnapshot
+import com.example.ai.SynapticFiringEvent
 import com.example.ai.VoiceInflectionStyle
 import com.example.ai.VoiceInteractionPipeline
 import com.example.ai.VoiceInteractionState
@@ -168,15 +169,18 @@ import com.example.ai.v2.ThermalGovernanceState
 import com.example.ai.v2.ThermalSeverity
 import com.example.ai.v2.UiEvent
 import com.example.core.security.SarahSettingsState
+import com.example.data.local.AuditLogEntity
 import com.example.data.local.MemoryChunkEntity
 import com.example.data.local.TerminalHistoryEntity
 import com.example.integrations.SarahFileArtifact
 import com.example.ui.GitHubBrowserState
 import com.example.ui.StorageWorkspaceState
 import com.example.ui.WebWorkspaceState
+import com.example.ui.components.AmbientNeuralPulseEdgeOverlay
 import com.example.ui.components.CameraVisionOverlayDialog
 import com.example.ui.components.ChatSandboxedTerminalDrawer
 import com.example.ui.components.ChatTerminalOutputBlock
+import com.example.ui.components.NeuralPulseState
 import com.example.ui.components.RichSarahMessageText
 import com.example.ui.components.SandboxFileManagerDialog
 import com.example.ui.components.SarahFileArtifactCard
@@ -258,6 +262,10 @@ fun SarahHubScreen(
     onSignOut: () -> Unit = {},
     onClearActionLog: () -> Unit = {},
     terminalHistory: List<TerminalHistoryEntity> = emptyList(),
+    auditLogs: List<AuditLogEntity> = emptyList(),
+    neuralLogEvents: List<SynapticFiringEvent> = emptyList(),
+    isCloudSyncing: Boolean = false,
+    cloudSyncSummary: String = "",
     memories: List<MemoryChunkEntity> = emptyList(),
     knowledgeTriples: List<KnowledgeTriple> = emptyList(),
     githubState: GitHubBrowserState = GitHubBrowserState(),
@@ -269,7 +277,8 @@ fun SarahHubScreen(
     acousticBargeInMonitor: AcousticBargeInMonitor? = null,
     externalNoirConfirmTrigger: Int = 0,
     onToggleNoirMode: (Boolean) -> Unit = {},
-    onConfirmNoirAdultAge: () -> Unit = {}
+    onConfirmNoirAdultAge: () -> Unit = {},
+    neuralPulse: NeuralPulseState = NeuralPulseState()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -481,7 +490,7 @@ fun SarahHubScreen(
                 }
             }
     ) {
-        // Ultra-HD Dynamic Living Ambient Backdrop with interactive touch ripples
+        // Ultra-HD Dynamic Living Ambient Backdrop with interactive touch ripples & Neural Pulse
         SarahUhdAmbientBackdrop(
             atmosphere = atmosphere,
             isListening = isActivelyListening,
@@ -489,6 +498,7 @@ fun SarahHubScreen(
             voiceRmsDb = voiceState.rmsDb,
             rippleCenter = backdropRippleOrigin,
             rippleProgress = backdropRippleProgress.value,
+            neuralPulse = neuralPulse,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -523,6 +533,7 @@ fun SarahHubScreen(
                                 atmosphere = atmosphere,
                                 isListening = isActivelyListening,
                                 isGenerating = isGenerating,
+                                isBackgroundProcessing = neuralPulse.isActive,
                                 voiceRmsDb = voiceState.rmsDb,
                                 size = 38.dp,
                                 interactive = false
@@ -713,11 +724,22 @@ fun SarahHubScreen(
                         cameraVisionPipeline = cameraVisionPipeline,
                         latencyHistoryMs = latencyHistoryMs,
                         v2ActionLog = v2ActionLog,
+                        auditLogs = auditLogs,
+                        neuralLogEvents = neuralLogEvents,
+                        isCloudSyncing = isCloudSyncing,
+                        cloudSyncSummary = cloudSyncSummary,
                         onOpenFilePicker = { anyFilePickerLauncher.launch(arrayOf("*/*")) },
                         onShareFileArtifact = onShareFileArtifact,
                         onLaunchCameraOverlay = {
                             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                             if (granted) showCameraModal = true else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        voiceState = voiceState,
+                        voiceInteractionPipeline = voiceInteractionPipeline,
+                        onSubmitNaturalLanguage = { prompt, fromVoice ->
+                            onSendMessage(prompt, null, fromVoice) { reply ->
+                                if (settings.voiceAutoSpeak) speakOut(reply)
+                            }
                         },
                         modifier = stageMod
                     )
@@ -745,6 +767,7 @@ fun SarahHubScreen(
                                         atmosphere = atmosphere,
                                         isListening = isActivelyListening,
                                         isGenerating = isGenerating,
+                                        isBackgroundProcessing = neuralPulse.isActive,
                                         voiceRmsDb = voiceState.rmsDb,
                                         size = 136.dp,
                                         interactive = true,
@@ -882,8 +905,8 @@ fun SarahHubScreen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         AnimatedVisibility(
                             visible = stageState.isStageVisible,
-                            enter = fadeIn(tween(220)) + expandVertically(),
-                            exit = fadeOut(tween(180)) + shrinkVertically()
+                            enter = slideInVertically(tween(240)) { -it / 2 } + fadeIn(tween(220)) + expandVertically(),
+                            exit = slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(180)) + shrinkVertically()
                         ) {
                             stageElement(
                                 Modifier
@@ -1350,6 +1373,13 @@ fun SarahHubScreen(
                 }
             }
         }
+
+        // Subtle ambient cognitive Neural Pulse aura reacting to Sarah's live background activity
+        AmbientNeuralPulseEdgeOverlay(
+            neuralPulse = neuralPulse,
+            atmosphere = atmosphere,
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Subtle ambient breathing pulse around the main interface while Sarah is listening
         VoiceListeningEdgePulseOverlay(
