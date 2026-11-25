@@ -128,4 +128,12 @@ object SarahCryptoManager {
         cipher.init(Cipher.DECRYPT_MODE, derived, GCMParameterSpec(GCM_TAG_BITS, iv))
         return String(cipher.doFinal(cipherBytes), StandardCharsets.UTF_8)
     }
+
+    fun deleteVaultKey(): Boolean = runCatching {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+            keyStore.deleteEntry(KEY_ALIAS)
+        }
+        true
+    }.getOrDefault(false)
 }

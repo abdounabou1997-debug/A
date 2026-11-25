@@ -1,0 +1,14 @@
+{
+  "applets": [{
+    "lastAccessTime": "2026-11-25T00:30:23.853775Z",
+    "firstAccessTime": "2026-11-14T19:11:44.523158Z",
+    "source": {
+      "sourceType": "SPANNER",
+      "spanner": {
+        "id": "1d8f9768-5a67-41f1-aa32-85e48f17c10d"
+      }
+    },
+    "name": "Sarah AI",
+    "description": "Custom on-device neural assistant platform with voice, vision, terminal, GitHub and web research, cloud memory sync, and admin operations telemetry."
+  }]
+}

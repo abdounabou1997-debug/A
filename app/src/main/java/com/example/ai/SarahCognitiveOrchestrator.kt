@@ -727,7 +727,7 @@ class SarahCognitiveOrchestrator(
         var usedCloudModel: String? = null
         var cloudFailureNote: String? = null
 
-        if (online && !settings.localOnlyMode) {
+        if (online && !settings.localOnlyMode && settings.cloudConsentAccepted) {
             emit(SarahStreamUpdate.Trace("Streaming grounded reasoning via Firebase AI (${activeLane.badge})..."))
             geminiHybridBrain.streamHybridTurn(
                 query = query,
@@ -739,7 +739,8 @@ class SarahCognitiveOrchestrator(
                 kgFacts = inference.matchedGraphFacts,
                 toolContext = combinedToolContext,
                 attachedBitmap = attachedBitmap,
-                recentHistory = recentHistory
+                recentHistory = recentHistory,
+                memoryLevel = settings.cloudMemoryLevel
             ).collect { ev ->
                 when (ev) {
                     is com.example.ai.v2.GeminiTurnEvent.Token -> {
@@ -758,6 +759,8 @@ class SarahCognitiveOrchestrator(
                     }
                 }
             }
+        } else if (online && !settings.localOnlyMode && !settings.cloudConsentAccepted) {
+            traces.add("Cloud consent pending — local-only turn")
         }
 
         val voiceProfile = voicePersonalityEngine.resolveProfile(
@@ -998,12 +1001,14 @@ class SarahCognitiveOrchestrator(
         inputText: String
     ): com.example.ai.v2.FutureSocietyReport {
         val kg = runCatching { neuralEngine.getKnowledgeTriples() }.getOrDefault(emptyList())
+        val currentSettings = prefs.settingsFlow.first()
         val report = futureSocietyEngine.runSocietyBrief(
             domain = domain,
             inputText = inputText,
-            isOnline = isNetworkOnline(),
+            isOnline = isNetworkOnline() && !currentSettings.localOnlyMode,
             kgFacts = kg,
-            thermalState = thermalGovernor.state.value
+            thermalState = thermalGovernor.state.value,
+            cloudConsentAccepted = currentSettings.cloudConsentAccepted
         )
         sceneDirector.showSocietyReport(report, openScene = true)
         v2ActionLog.record(

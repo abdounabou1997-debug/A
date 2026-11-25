@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +12,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import com.example.ai.v2.NetworkGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +65,10 @@ data class VoiceInteractionState(
     val latestResult: VoiceUtteranceResult? = null,
     val statusMessage: String = "Tap Speak to start voice recognition...",
     val lastErrorCode: Int? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val offlineRecognizerActive: Boolean = false,
+    val offlineSpeechPackMissing: Boolean = false,
+    val privacyNotice: String? = null
 )
 
 /**
@@ -72,6 +77,8 @@ data class VoiceInteractionState(
  */
 interface SpeechRecognizerClient {
     fun isRecognitionAvailable(): Boolean
+    fun isOnDeviceRecognitionAvailable(): Boolean = false
+    fun isUsingOnDeviceRecognizer(): Boolean = false
     fun setRecognitionListener(listener: RecognitionListener)
     fun startListening(intent: Intent)
     fun stopListening()
@@ -86,6 +93,10 @@ class AndroidSpeechRecognizerClient(
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var recognizer: SpeechRecognizer? = null
+    @Volatile
+    private var activeListener: RecognitionListener? = null
+    @Volatile
+    private var createdOnDevice: Boolean? = null
 
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -96,23 +107,56 @@ class AndroidSpeechRecognizerClient(
     }
 
     override fun isRecognitionAvailable(): Boolean {
-        return runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
+        return runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false) ||
+            isOnDeviceRecognitionAvailable()
+    }
+
+    override fun isOnDeviceRecognitionAvailable(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
+    }
+
+    override fun isUsingOnDeviceRecognizer(): Boolean = createdOnDevice == true
+
+    private fun ensureRecognizerOnMain() {
+        val preferOnDevice = NetworkGate.shared.isLocalOnly && isOnDeviceRecognitionAvailable()
+        if (recognizer != null && createdOnDevice == preferOnDevice) {
+            return
+        }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        createdOnDevice = null
+        if (preferOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val onDevice = runCatching {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+            }.getOrNull()
+            if (onDevice != null) {
+                recognizer = onDevice
+                createdOnDevice = true
+            }
+        }
+        if (recognizer == null &&
+            runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
+        ) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+            createdOnDevice = false
+        }
+        activeListener?.let { listener ->
+            recognizer?.setRecognitionListener(listener)
+        }
     }
 
     override fun setRecognitionListener(listener: RecognitionListener) {
+        activeListener = listener
         runOnMain {
-            if (recognizer == null && SpeechRecognizer.isRecognitionAvailable(appContext)) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
-            }
+            ensureRecognizerOnMain()
             recognizer?.setRecognitionListener(listener)
         }
     }
 
     override fun startListening(intent: Intent) {
         runOnMain {
-            if (recognizer == null && SpeechRecognizer.isRecognitionAvailable(appContext)) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
-            }
+            ensureRecognizerOnMain()
             recognizer?.startListening(intent)
         }
     }
@@ -133,6 +177,7 @@ class AndroidSpeechRecognizerClient(
         runOnMain {
             recognizer?.destroy()
             recognizer = null
+            createdOnDevice = null
         }
     }
 }
@@ -340,17 +385,44 @@ class VoiceInteractionPipeline(
     }
 
     fun checkAvailability(): Boolean {
-        val available = runCatching { getOrInitClient().isRecognitionAvailable() }.getOrDefault(false)
-        _state.update {
-            it.copy(
-                isAvailable = available,
-                phase = if (!available && it.phase == VoicePhase.IDLE) VoicePhase.UNAVAILABLE else it.phase
-            )
-        }
+        val client = getOrInitClient()
+        val available = runCatching { client.isRecognitionAvailable() }.getOrDefault(false)
+        updateSpeechPrivacyStatus(client, available)
         return available
     }
 
-    fun buildRecognizerIntent(locale: Locale = Locale.getDefault()): Intent {
+    fun refreshPrivacyStatus() {
+        val client = getOrInitClient()
+        val available = runCatching { client.isRecognitionAvailable() }.getOrDefault(false)
+        updateSpeechPrivacyStatus(client, available)
+    }
+
+    private fun updateSpeechPrivacyStatus(client: SpeechRecognizerClient, available: Boolean) {
+        val localOnly = NetworkGate.shared.isLocalOnly
+        val hasOnDevice = runCatching { client.isOnDeviceRecognitionAvailable() }.getOrDefault(false)
+        val offlineActive = localOnly && hasOnDevice
+        val packMissing = localOnly && !hasOnDevice
+        val notice = when {
+            packMissing -> OFFLINE_SPEECH_PACK_MISSING_NOTICE
+            offlineActive -> "On-device SpeechRecognizer active (0 B voice egress)."
+            else -> null
+        }
+        _state.update {
+            it.copy(
+                isAvailable = available,
+                phase = if (!available && it.phase == VoicePhase.IDLE) VoicePhase.UNAVAILABLE else it.phase,
+                offlineRecognizerActive = offlineActive,
+                offlineSpeechPackMissing = packMissing,
+                privacyNotice = notice
+            )
+        }
+    }
+
+    @JvmOverloads
+    fun buildRecognizerIntent(
+        locale: Locale = Locale.getDefault(),
+        localOnly: Boolean = NetworkGate.shared.isLocalOnly
+    ): Intent {
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
@@ -359,6 +431,9 @@ class VoiceInteractionPipeline(
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+            if (localOnly) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
         }
     }
 
@@ -445,6 +520,7 @@ class VoiceInteractionPipeline(
             return false
         }
 
+        updateSpeechPrivacyStatus(client, available = true)
         _state.update {
             it.copy(
                 phase = VoicePhase.INITIALIZING,
@@ -453,11 +529,15 @@ class VoiceInteractionPipeline(
                 partialTranscript = "",
                 lastErrorCode = null,
                 lastError = null,
-                statusMessage = "Initializing Android SpeechRecognizer..."
+                statusMessage = if (it.offlineRecognizerActive) {
+                    "Initializing on-device SpeechRecognizer..."
+                } else {
+                    "Initializing Android SpeechRecognizer..."
+                }
             )
         }
         client.setRecognitionListener(recognitionListener)
-        client.startListening(buildRecognizerIntent(locale))
+        client.startListening(buildRecognizerIntent(locale, localOnly = NetworkGate.shared.isLocalOnly))
         return true
     }
 
@@ -603,5 +683,10 @@ class VoiceInteractionPipeline(
         SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "Speech recognition language pack unavailable."
         SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "Too many speech requests — try again shortly."
         else -> "Speech service code $errorCode — tap Speak to retry."
+    }
+
+    companion object {
+        const val OFFLINE_SPEECH_PACK_MISSING_NOTICE =
+            "Offline speech pack missing, voice may use Google's servers. Install the offline language pack or use text."
     }
 }

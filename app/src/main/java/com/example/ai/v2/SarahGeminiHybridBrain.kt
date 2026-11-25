@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.example.ai.CognitiveExpert
 import com.example.ai.KnowledgeTriple
+import com.example.core.security.CloudMemoryLevel
+import com.example.core.security.CloudRedactor
 import com.example.data.local.MemoryChunkEntity
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
@@ -106,34 +108,37 @@ class SarahGeminiHybridBrain(
         kgFacts: List<KnowledgeTriple>,
         toolContext: String?,
         attachedBitmap: Bitmap? = null,
-        recentHistory: List<Pair<Boolean, String>> = emptyList()
+        recentHistory: List<Pair<Boolean, String>> = emptyList(),
+        memoryLevel: CloudMemoryLevel = CloudMemoryLevel.NONE
     ): Flow<GeminiTurnEvent> = flow {
         if (!networkGate.checkAllowed(NetworkFeature.GEMINI)) {
             emit(GeminiTurnEvent.Failed("Blocked by 0B Local-Only privacy lock."))
             return@flow
         }
 
-        val systemPrompt = buildGroundedSystemPrompt(
+        val (systemPrompt, sanitizedQuery) = prepareCloudPromptPayload(
+            query = query,
             expert = expert,
             sassLevel = sassLevel,
             clarityMode = clarityMode,
             recalledMemories = recalledMemories,
             kgFacts = kgFacts,
             toolContext = toolContext,
-            recentHistory = recentHistory
+            recentHistory = recentHistory,
+            memoryLevel = memoryLevel
         )
 
         val safeBitmap = attachedBitmap?.let { downscaleForInlineUpload(it) }
         val inputContent = content {
             text(systemPrompt)
             safeBitmap?.let { image(it) }
-            text("User request:\n$query")
+            text("User request:\n$sanitizedQuery")
         }
 
         val preferredModel = if (lane == InferenceLane.LANE_2_DEEP && safeBitmap == null) deepModel else fastModel
         val preferredName = if (preferredModel === deepModel) MODEL_DEEP else MODEL_FAST
 
-        val estimatedPayloadBytes = systemPrompt.length.toLong() + query.length.toLong() +
+        val estimatedPayloadBytes = systemPrompt.length.toLong() + sanitizedQuery.length.toLong() +
             if (safeBitmap != null) 85_000L else 0L
 
         suspend fun runStreaming(modelName: String, model: com.google.firebase.ai.GenerativeModel): String {
@@ -196,14 +201,16 @@ class SarahGeminiHybridBrain(
             return Result.failure(IllegalStateException("Blocked by 0B Local-Only lock."))
         }
         return try {
+            val sanitizedInput = CloudRedactor.redactSecrets(inputText.take(6000))
+            val sanitizedLocalContext = CloudRedactor.redactSecrets(localContext)
             val prompt = buildString {
                 appendLine("Analyze this input for Sarah AI's ${domain.title} module.")
                 appendLine("Focus: ${domain.objective}")
-                if (localContext.isNotBlank()) {
-                    appendLine("Local device context: $localContext")
+                if (sanitizedLocalContext.isNotBlank()) {
+                    appendLine("Local device context: $sanitizedLocalContext")
                 }
                 appendLine("Input:")
-                appendLine(inputText.take(6000))
+                appendLine(sanitizedInput)
             }
             val response = withTimeout(60_000L) {
                 societyJsonModel.generateContent(prompt)
@@ -221,6 +228,34 @@ class SarahGeminiHybridBrain(
             Log.e(TAG, "Structured FutureSociety generation failed", e)
             Result.failure(e)
         }
+    }
+
+    internal fun prepareCloudPromptPayload(
+        query: String,
+        expert: CognitiveExpert,
+        sassLevel: Int,
+        clarityMode: CognitiveClarityMode,
+        recalledMemories: List<Pair<MemoryChunkEntity, Float>>,
+        kgFacts: List<KnowledgeTriple>,
+        toolContext: String?,
+        recentHistory: List<Pair<Boolean, String>>,
+        memoryLevel: CloudMemoryLevel = CloudMemoryLevel.NONE
+    ): Pair<String, String> {
+        val minimized = CloudRedactor.minimizeForCloud(
+            level = memoryLevel,
+            recalledMemories = recalledMemories,
+            kgFacts = kgFacts
+        )
+        val systemPrompt = buildGroundedSystemPrompt(
+            expert = expert,
+            sassLevel = sassLevel,
+            clarityMode = clarityMode,
+            recalledMemories = minimized.recalledMemories,
+            kgFacts = minimized.kgFacts,
+            toolContext = toolContext?.let { CloudRedactor.redactSecrets(it) },
+            recentHistory = CloudRedactor.sanitizeHistory(recentHistory)
+        )
+        return systemPrompt to CloudRedactor.redactSecrets(query)
     }
 
     private fun buildGroundedSystemPrompt(

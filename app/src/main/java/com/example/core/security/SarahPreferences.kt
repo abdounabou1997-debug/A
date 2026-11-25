@@ -20,6 +20,16 @@ enum class TerminalThemeStyle(val label: String, val hexAccent: Long) {
     AMBER_VT100("Honey Amber", 0xFFFFBE73)
 }
 
+enum class CloudMemoryLevel(
+    val key: String,
+    val label: String,
+    val description: String
+) {
+    NONE("NONE", "None", "Send 0 stored memories or KG facts"),
+    TOP_3("TOP_3", "Top 3 (~200 tok)", "Send at most 3 memories capped at ~200 tokens"),
+    FULL("FULL", "Full", "Send recalled memories and KG context (redacted)")
+}
+
 data class SarahSettingsState(
     val encryptedGithubPat: String = "",
     val hasGithubToken: Boolean = false,
@@ -50,7 +60,9 @@ data class SarahSettingsState(
     val ds4OverlayEnabled: Boolean = false,
     val ds4LowBatteryThreshold: Int = 20,
     val sassLevel: Int = 2,
-    val persistedStageJson: String = ""
+    val persistedStageJson: String = "",
+    val cloudConsentAccepted: Boolean = false,
+    val cloudMemoryLevel: CloudMemoryLevel = CloudMemoryLevel.NONE
 )
 
 class SarahPreferences(private val context: Context) {
@@ -84,6 +96,8 @@ class SarahPreferences(private val context: Context) {
         val DS4_LOW_BATTERY_THRESHOLD = intPreferencesKey("ds4_low_battery_threshold")
         val SASS_LEVEL = intPreferencesKey("sass_level")
         val PERSISTED_STAGE_JSON = stringPreferencesKey("persisted_stage_json")
+        val CLOUD_CONSENT_ACCEPTED = booleanPreferencesKey("cloud_consent_accepted")
+        val CLOUD_MEMORY_LEVEL = stringPreferencesKey("cloud_memory_level")
     }
 
     val settingsFlow: Flow<SarahSettingsState> = context.sarahDataStore.data.map { prefs ->
@@ -91,6 +105,9 @@ class SarahPreferences(private val context: Context) {
         val themeName = prefs[Keys.TERMINAL_THEME] ?: TerminalThemeStyle.OBSIDIAN_CORAL.name
         val theme = runCatching { TerminalThemeStyle.valueOf(themeName) }
             .getOrDefault(TerminalThemeStyle.OBSIDIAN_CORAL)
+        val cloudLevelName = prefs[Keys.CLOUD_MEMORY_LEVEL] ?: CloudMemoryLevel.NONE.name
+        val cloudMemoryLevel = runCatching { CloudMemoryLevel.valueOf(cloudLevelName) }
+            .getOrDefault(CloudMemoryLevel.NONE)
         SarahSettingsState(
             encryptedGithubPat = encryptedPat,
             hasGithubToken = encryptedPat.isNotBlank(),
@@ -121,7 +138,9 @@ class SarahPreferences(private val context: Context) {
             ds4OverlayEnabled = prefs[Keys.DS4_OVERLAY_ENABLED] ?: false,
             ds4LowBatteryThreshold = (prefs[Keys.DS4_LOW_BATTERY_THRESHOLD] ?: 20).coerceIn(5, 50),
             sassLevel = (prefs[Keys.SASS_LEVEL] ?: 2).coerceIn(0, 3),
-            persistedStageJson = prefs[Keys.PERSISTED_STAGE_JSON].orEmpty()
+            persistedStageJson = prefs[Keys.PERSISTED_STAGE_JSON].orEmpty(),
+            cloudConsentAccepted = prefs[Keys.CLOUD_CONSENT_ACCEPTED] ?: false,
+            cloudMemoryLevel = cloudMemoryLevel
         )
     }
 
@@ -204,6 +223,24 @@ class SarahPreferences(private val context: Context) {
     suspend fun savePersistedStageJson(json: String) {
         context.sarahDataStore.edit { prefs ->
             prefs[Keys.PERSISTED_STAGE_JSON] = json.take(8192)
+        }
+    }
+
+    suspend fun setCloudConsentAccepted(accepted: Boolean) {
+        context.sarahDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_CONSENT_ACCEPTED] = accepted
+        }
+    }
+
+    suspend fun setCloudMemoryLevel(level: CloudMemoryLevel) {
+        context.sarahDataStore.edit { prefs ->
+            prefs[Keys.CLOUD_MEMORY_LEVEL] = level.name
+        }
+    }
+
+    suspend fun clearAll() {
+        context.sarahDataStore.edit { prefs ->
+            prefs.clear()
         }
     }
 

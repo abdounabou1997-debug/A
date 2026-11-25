@@ -4,6 +4,8 @@ import com.example.ai.CognitiveExpert
 import com.example.ai.InferenceResult
 import com.example.ai.ModelWorkspaceMetrics
 import com.example.ai.SarahNeuralEngine
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -57,14 +59,26 @@ class GitHubIntegrationTool(
     private val gitHubService: GitHubService = GitHubService()
 ) {
 
-    suspend fun verifyToken(token: String): Result<GitHubUserDto> =
-        gitHubService.verifyToken(token)
+    suspend fun verifyToken(token: String): Result<GitHubUserDto> {
+        if (!NetworkGate.shared.checkAllowed(NetworkFeature.GITHUB)) {
+            return Result.failure(NetworkGate.LocalOnlyBlockedException("GitHub API blocked: Local-Only Privacy Mode is active."))
+        }
+        return gitHubService.verifyToken(token)
+    }
 
-    suspend fun listMyRepos(token: String): Result<List<GitHubRepoDto>> =
-        gitHubService.listMyRepos(token)
+    suspend fun listMyRepos(token: String): Result<List<GitHubRepoDto>> {
+        if (!NetworkGate.shared.checkAllowed(NetworkFeature.GITHUB)) {
+            return Result.failure(NetworkGate.LocalOnlyBlockedException("GitHub API blocked: Local-Only Privacy Mode is active."))
+        }
+        return gitHubService.listMyRepos(token)
+    }
 
-    suspend fun searchRepositories(query: String, token: String? = null): Result<List<GitHubRepoDto>> =
-        gitHubService.searchRepos(query, token)
+    suspend fun searchRepositories(query: String, token: String? = null): Result<List<GitHubRepoDto>> {
+        if (!NetworkGate.shared.checkAllowed(NetworkFeature.GITHUB)) {
+            return Result.failure(NetworkGate.LocalOnlyBlockedException("GitHub API blocked: Local-Only Privacy Mode is active."))
+        }
+        return gitHubService.searchRepos(query, token)
+    }
 
     /**
      * Browses a GitHub repository directory, fetches optional repo metadata, builds a
@@ -78,6 +92,7 @@ class GitHubIntegrationTool(
         neuralEngine: SarahNeuralEngine? = null
     ): Result<RepositoryBrowseSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
+            NetworkGate.shared.requireAllowed(NetworkFeature.GITHUB)
             val startMs = System.currentTimeMillis()
             val cleanOwner = owner.trim()
             val cleanRepo = repo.trim()
@@ -162,6 +177,7 @@ class GitHubIntegrationTool(
         triggerTraining: Boolean = true
     ): Result<RepositoryFileAnalysis> = withContext(Dispatchers.IO) {
         runCatching {
+            NetworkGate.shared.requireAllowed(NetworkFeature.GITHUB)
             val startMs = System.currentTimeMillis()
             val cleanOwner = owner.trim()
             val cleanRepo = repo.trim()
@@ -269,6 +285,7 @@ class GitHubIntegrationTool(
         neuralEngine: SarahNeuralEngine
     ): Result<RepositoryFileAnalysis> = withContext(Dispatchers.IO) {
         runCatching {
+            NetworkGate.shared.requireAllowed(NetworkFeature.GITHUB)
             val browse = browseRepositoryTree(
                 owner = owner,
                 repo = repo,

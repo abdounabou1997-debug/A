@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import android.annotation.SuppressLint
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -282,16 +281,13 @@ fun BlochSphereView(
         AndroidView(
             factory = { ctx ->
                 WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
                     setBackgroundColor(android.graphics.Color.parseColor("#0A0C10"))
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            val escaped = JSONObject.quote(payloadJson)
-                            view?.evaluateJavascript("window.updateBlochQubits($escaped);", null)
-                        }
+                    val client = OfflineAssetWebViewSupport.createOfflineClient(ctx) { view ->
+                        val escaped = JSONObject.quote(payloadJson)
+                        view?.evaluateJavascript("window.updateBlochQubits($escaped);", null)
                     }
-                    loadUrl("file:///android_asset/sarah_d3_bloch_sphere.html")
+                    OfflineAssetWebViewSupport.configureOfflineOnly(this, client)
+                    loadUrl("${OfflineAssetWebViewSupport.APP_ASSETS_BASE_URL}sarah_d3_bloch_sphere.html")
                 }
             },
             update = { webView ->

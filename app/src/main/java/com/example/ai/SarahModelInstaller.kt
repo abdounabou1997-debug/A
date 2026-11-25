@@ -1,6 +1,8 @@
 package com.example.ai
 
 import android.content.Context
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -82,6 +84,14 @@ class SarahModelInstaller(private val context: Context) {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    fun isRemotePackageDownloadAllowed(networkGate: NetworkGate = NetworkGate.shared): Boolean {
+        return networkGate.checkAllowed(NetworkFeature.MODEL_DOWNLOAD)
+    }
+
+    fun requireRemotePackageDownloadAllowed(networkGate: NetworkGate = NetworkGate.shared) {
+        networkGate.requireAllowed(NetworkFeature.MODEL_DOWNLOAD)
     }
 
     fun isInstalled(): Boolean {

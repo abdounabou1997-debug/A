@@ -713,6 +713,7 @@ class WebResearchTool(
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
+            .addInterceptor(NetworkGate.shared.okHttpInterceptor(NetworkFeature.WEB))
             .build()
 
         fun looksLikeUrl(input: String): Boolean {

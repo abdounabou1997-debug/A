@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -86,6 +87,9 @@ import com.example.ui.GitHubBrowserState
 import com.example.ui.StorageWorkspaceState
 import com.example.ui.WebWorkspaceState
 import java.util.Locale
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
+import com.example.ui.components.OfflineAssetWebViewSupport
 import com.example.ui.components.ShadowSarahPanel
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.AmberSecondary
@@ -1113,6 +1117,7 @@ private fun EmbeddedResearchBrowserDialog(
     var addressBar by remember { mutableStateOf(initialUrl) }
     var activeUrl by remember { mutableStateOf(initialUrl) }
     var pageTitle by remember { mutableStateOf("") }
+    var blockedNotice by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     Dialog(
@@ -1166,12 +1171,29 @@ private fun EmbeddedResearchBrowserDialog(
                         onClick = {
                             val target = WebResearchTool.normalizeWebUrl(addressBar)
                             activeUrl = target
-                            webViewRef?.loadUrl(target)
+                            if (NetworkGate.shared.checkAllowed(NetworkFeature.WEB)) {
+                                blockedNotice = null
+                                webViewRef?.settings?.blockNetworkLoads = false
+                                NetworkGate.shared.recordBytesSent(NetworkFeature.WEB, target.length.toLong())
+                                webViewRef?.loadUrl(target)
+                            } else {
+                                blockedNotice = "Research browser blocked: Local-Only Privacy Mode is active (0 B sent)."
+                                webViewRef?.settings?.blockNetworkLoads = true
+                            }
                         },
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Text("Go")
                     }
+                }
+
+                blockedNotice?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("research_browser_blocked_notice")
+                    )
                 }
 
                 AndroidView(
@@ -1181,13 +1203,25 @@ private fun EmbeddedResearchBrowserDialog(
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
                             settings.domStorageEnabled = true
+                            settings.blockNetworkLoads = NetworkGate.shared.isLocalOnly
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
                                     val scheme = request?.url?.scheme?.lowercase(Locale.US)
-                                    return scheme != "https" && scheme != "http"
+                                    if (scheme != "https" && scheme != "http") return true
+                                    return !NetworkGate.shared.checkAllowed(NetworkFeature.WEB)
+                                }
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    return OfflineAssetWebViewSupport.checkResearchBrowserRequest(
+                                        uri = request?.url,
+                                        networkGate = NetworkGate.shared
+                                    )
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -1198,7 +1232,13 @@ private fun EmbeddedResearchBrowserDialog(
                                     pageTitle = view?.title.orEmpty()
                                 }
                             }
-                            loadUrl(activeUrl)
+                            if (NetworkGate.shared.checkAllowed(NetworkFeature.WEB)) {
+                                blockedNotice = null
+                                NetworkGate.shared.recordBytesSent(NetworkFeature.WEB, activeUrl.length.toLong())
+                                loadUrl(activeUrl)
+                            } else {
+                                blockedNotice = "Research browser blocked: Local-Only Privacy Mode is active (0 B sent)."
+                            }
                             webViewRef = this
                         }
                     },

@@ -11,6 +11,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.ai.SarahModelInstaller
 import com.example.ai.SarahNeuralEngine
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import com.example.core.security.SarahCryptoManager
 import com.example.core.security.SarahPreferences
 import com.example.data.cloud.SarahCloudRepository
@@ -36,7 +38,9 @@ class FirestoreBackupWorker(
 
     override suspend fun doWork(): Result {
         val prefs = SarahPreferences(applicationContext)
-        if (prefs.settingsFlow.first().localOnlyMode) {
+        val localOnly = prefs.settingsFlow.first().localOnlyMode
+        NetworkGate.shared.setLocalOnly(localOnly)
+        if (localOnly || !NetworkGate.shared.checkAllowed(NetworkFeature.FIRESTORE)) {
             return Result.success()
         }
         val user = Firebase.auth.currentUser ?: return Result.success()

@@ -500,6 +500,30 @@ fun StageVoiceInputDock(
             }
 
             AnimatedVisibility(
+                visible = !voiceState.privacyNotice.isNullOrBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                val noticeText = voiceState.privacyNotice.orEmpty()
+                val noticeColor = if (voiceState.offlineSpeechPackMissing) AmberSecondary else EmeraldHealthy
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = noticeColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, noticeColor.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stage_voice_privacy_notice")
+                ) {
+                    Text(
+                        text = noticeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = noticeColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
                 visible = permissionDeniedNote != null || (voiceState.phase == VoicePhase.ERROR && !voiceState.lastError.isNullOrBlank()),
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()

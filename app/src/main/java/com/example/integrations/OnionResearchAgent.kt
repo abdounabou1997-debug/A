@@ -1,5 +1,7 @@
 package com.example.integrations
 
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -82,6 +84,7 @@ class OnionResearchAgent(
                 .proxy(proxy)
                 .followRedirects(false)
                 .followSslRedirects(false)
+                .addInterceptor(NetworkGate.shared.okHttpInterceptor(NetworkFeature.TOR_ONION))
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(25, TimeUnit.SECONDS)
                 .build()
@@ -212,6 +215,9 @@ class OnionResearchAgent(
      */
     suspend fun probeTorProxy(host: String = "127.0.0.1", port: Int = 9050): TorProxyStatus =
         withContext(Dispatchers.IO) {
+            if (!NetworkGate.shared.checkAllowed(NetworkFeature.TOR_ONION)) {
+                return@withContext TorProxyStatus.OFFLINE
+            }
             runCatching {
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(host, port), 1500)
@@ -229,6 +235,11 @@ class OnionResearchAgent(
         proxyHost: String = "127.0.0.1",
         proxyPort: Int = 9050
     ): Result<OnionCrawlReport> = withContext(Dispatchers.IO) {
+        if (!NetworkGate.shared.checkAllowed(NetworkFeature.TOR_ONION)) {
+            return@withContext Result.failure(
+                NetworkGate.LocalOnlyBlockedException("Shadow Tor blocked: Local-Only Privacy Mode is active (0 bytes sent).")
+            )
+        }
         val validUrl = normalizeAndValidateOnionUrl(rawOnionUrl)
             ?: return@withContext Result.failure(
                 IllegalArgumentException("Only valid .onion hidden service addresses are permitted in Shadow Mode.")

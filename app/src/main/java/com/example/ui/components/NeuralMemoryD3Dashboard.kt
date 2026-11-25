@@ -5,9 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.TextView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -160,12 +158,6 @@ fun NeuralMemoryD3Dashboard(
         )
     }
     val latestJsonPayload by rememberUpdatedState(jsonPayload)
-
-    val dashboardHtml = remember(context) {
-        runCatching {
-            context.assets.open("sarah_d3_dashboard.html").bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-    }
 
     LaunchedEffect(jsonPayload, isPageLoaded) {
         if (isPageLoaded) {
@@ -401,70 +393,38 @@ fun NeuralMemoryD3Dashboard(
                     .height(540.dp)
                     .testTag("d3_webview_container")
             ) {
-                if (dashboardHtml.isBlank()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "D3 visualization template unavailable.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            runCatching {
-                                WebView(ctx).apply {
-                                    setBackgroundColor(AndroidColor.parseColor("#120F0E"))
-                                    settings.javaScriptEnabled = true
-                                    settings.allowFileAccess = false
-                                    settings.allowContentAccess = false
-                                    settings.domStorageEnabled = true
-                                    addJavascriptInterface(
-                                        SarahD3JsBridge { nodeDetails ->
-                                            selectedNode = nodeDetails
-                                        },
-                                        "SarahD3Bridge"
-                                    )
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(
-                                            view: WebView?,
-                                            request: WebResourceRequest?
-                                        ): Boolean {
-                                            val scheme = request?.url?.scheme?.lowercase(Locale.US)
-                                            return scheme != "https" && scheme != "http"
-                                        }
-
-                                        override fun onPageFinished(view: WebView?, url: String?) {
-                                            isPageLoaded = true
-                                            view?.evaluateJavascript(
-                                                "window.renderSarahD3Dashboard(${JSONObject.quote(latestJsonPayload)});",
-                                                null
-                                            )
-                                        }
-                                    }
-                                    loadDataWithBaseURL(
-                                        "https://sarah-neural.local/",
-                                        dashboardHtml,
-                                        "text/html",
-                                        "UTF-8",
+                AndroidView(
+                    factory = { ctx ->
+                        runCatching {
+                            WebView(ctx).apply {
+                                setBackgroundColor(AndroidColor.parseColor("#120F0E"))
+                                addJavascriptInterface(
+                                    SarahD3JsBridge { nodeDetails ->
+                                        selectedNode = nodeDetails
+                                    },
+                                    "SarahD3Bridge"
+                                )
+                                val client = OfflineAssetWebViewSupport.createOfflineClient(ctx) { view ->
+                                    isPageLoaded = true
+                                    view?.evaluateJavascript(
+                                        "window.renderSarahD3Dashboard(${JSONObject.quote(latestJsonPayload)});",
                                         null
                                     )
-                                    webViewRef = this
                                 }
-                            }.getOrElse {
-                                TextView(ctx).apply {
-                                    setTextColor(AndroidColor.parseColor("#FAF5F0"))
-                                    setPadding(32, 32, 32, 32)
-                                    text = "WebView unavailable on this runtime; native D3 summary below remains active."
-                                }
+                                OfflineAssetWebViewSupport.configureOfflineOnly(this, client)
+                                loadUrl("${OfflineAssetWebViewSupport.APP_ASSETS_BASE_URL}sarah_d3_dashboard.html")
+                                webViewRef = this
                             }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                        }.getOrElse {
+                            TextView(ctx).apply {
+                                setTextColor(AndroidColor.parseColor("#FAF5F0"))
+                                setPadding(32, 32, 32, 32)
+                                text = "WebView unavailable on this runtime; native D3 summary below remains active."
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
 

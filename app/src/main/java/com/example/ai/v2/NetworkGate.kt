@@ -4,6 +4,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import okhttp3.Interceptor
+import okhttp3.Response
+import okio.Buffer
+import java.io.IOException
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -12,7 +16,8 @@ enum class NetworkFeature(val key: String, val displayName: String) {
     GITHUB("github", "GitHub API"),
     FIRESTORE("firestore", "Cloud Backup Sync"),
     MODEL_DOWNLOAD("model_download", "Model Packages"),
-    GEMINI("gemini", "Gemini Cloud Reasoning")
+    GEMINI("gemini", "Gemini Cloud Reasoning"),
+    TOR_ONION("tor_onion", "Shadow Tor")
 }
 
 data class NetworkGateSnapshot(
@@ -20,6 +25,7 @@ data class NetworkGateSnapshot(
     val bytesSentByFeature: Map<String, Long> = emptyMap(),
     val blockedRequestsCount: Int = 0,
     val lastBlockedFeature: String? = null,
+    val lastBlockedReason: String? = null,
     val dayKey: Int = currentDayKey()
 ) {
     val totalBytesSentToday: Long
@@ -37,9 +43,12 @@ data class NetworkGateSnapshot(
 }
 
 /**
- * Single privacy & bandwidth gate for all outbound network calls (Web, GitHub, Firestore, Models).
- * When Local-Only mode is enabled, every outbound feature check is denied and daily byte counters
- * strictly report zero transmitted bytes.
+ * Single privacy & bandwidth gate for all outbound network calls (Web, GitHub, Firestore, Models,
+ * Gemini, Tor). When Local-Only mode is enabled, every outbound feature check is denied and daily
+ * byte counters report zero transmitted bytes.
+ *
+ * Documented unavoidable OS/SDK exception: Firebase Auth ID token refresh when signed in and the
+ * device has connectivity; shown explicitly in Diagnostics.
  */
 class NetworkGate {
 
@@ -65,14 +74,24 @@ class NetworkGate {
 
     fun checkAllowed(feature: NetworkFeature): Boolean {
         if (!localOnlyFlag.get()) return true
+        val reason = "${feature.displayName} blocked: Local-Only Privacy Mode is active (0 bytes sent)."
         _snapshot.update { cur ->
             cur.copy(
                 localOnlyEnabled = true,
                 blockedRequestsCount = cur.blockedRequestsCount + 1,
-                lastBlockedFeature = feature.displayName
+                lastBlockedFeature = feature.displayName,
+                lastBlockedReason = reason
             )
         }
         return false
+    }
+
+    fun requireAllowed(feature: NetworkFeature) {
+        if (!checkAllowed(feature)) {
+            throw LocalOnlyBlockedException(
+                "${feature.displayName} blocked: Local-Only Privacy Mode is active (0 bytes sent)."
+            )
+        }
     }
 
     fun recordBytesSent(feature: NetworkFeature, bytes: Long) {
@@ -88,12 +107,45 @@ class NetworkGate {
         }
     }
 
+    fun okHttpInterceptor(
+        feature: NetworkFeature,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Interceptor = Interceptor { chain ->
+        requireAllowed(feature)
+        val original = chain.request()
+        val reqBuilder = original.newBuilder()
+        extraHeaders.forEach { (name, value) ->
+            if (original.header(name) == null) {
+                reqBuilder.header(name, value)
+            }
+        }
+        val req = reqBuilder.build()
+        val headerBytes = req.headers.toString().length.toLong() + req.url.toString().length.toLong()
+        val bodyBytes = runCatching {
+            val body = req.body ?: return@runCatching 0L
+            val len = body.contentLength()
+            if (len >= 0L) len else {
+                val buf = Buffer()
+                body.writeTo(buf)
+                buf.size
+            }
+        }.getOrDefault(0L)
+        val sentTotal = (headerBytes + bodyBytes).coerceAtLeast(1L)
+        recordBytesSent(feature, sentTotal)
+        val response: Response = chain.proceed(req)
+        response
+    }
+
     fun resetForTests() {
         localOnlyFlag.set(false)
         _snapshot.value = NetworkGateSnapshot()
     }
 
+    class LocalOnlyBlockedException(message: String) : IOException(message)
+
     companion object {
+        const val AUTH_TOKEN_REFRESH_EXCEPTION_NOTE =
+            "Firebase Auth ID-token refresh is managed by Google Play Services while signed in and online; every app pipeline (Gemini, Firestore, GitHub, Web, Tor, Models) is hard-blocked at 0 B."
         val shared: NetworkGate by lazy { NetworkGate() }
     }
 }

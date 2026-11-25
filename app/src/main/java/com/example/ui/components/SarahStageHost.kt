@@ -117,6 +117,7 @@ import com.example.ai.v2.ActionLogEntry
 import com.example.ai.v2.BenchReport
 import com.example.ai.v2.CognitiveClarityMode
 import com.example.ai.v2.FutureSocietyDomain
+import com.example.ai.v2.NetworkGate
 import com.example.ai.v2.NetworkGateSnapshot
 import com.example.ai.v2.SarahToolRegistry
 import com.example.ai.v2.SceneDirectorState
@@ -1464,6 +1465,41 @@ fun SarahStageHost(
                                     label = if (networkGate.localOnlyEnabled) "NetworkGate: 0 B (LOCKED)" else "Out Today: ${networkGate.totalBytesSentToday} B",
                                     color = if (networkGate.localOnlyEnabled) EmeraldHealthy else AmberSecondary
                                 )
+                            }
+
+                            if (networkGate.localOnlyEnabled) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = EmeraldHealthy.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, EmeraldHealthy.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("stage_diagnostics_auth_exception_note")
+                                ) {
+                                    Text(
+                                        text = NetworkGate.AUTH_TOKEN_REFRESH_EXCEPTION_NOTE,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                                if (!voiceState.privacyNotice.isNullOrBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = AmberSecondary.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, AmberSecondary.copy(alpha = 0.40f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("stage_diagnostics_speech_notice")
+                                    ) {
+                                        Text(
+                                            text = voiceState.privacyNotice,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AmberSecondary,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
                             }
 
                             stageState.energyFootprint?.let { footprint ->

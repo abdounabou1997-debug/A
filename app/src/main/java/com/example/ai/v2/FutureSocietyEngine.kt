@@ -189,12 +189,13 @@ class FutureSocietyEngine(
         inputText: String,
         isOnline: Boolean,
         kgFacts: List<KnowledgeTriple>,
-        thermalState: ThermalGovernanceState
+        thermalState: ThermalGovernanceState,
+        cloudConsentAccepted: Boolean = false
     ): FutureSocietyReport {
         val cleanInput = inputText.trim().ifBlank { "General daily check-in and sustainability audit." }
         val contextSummary = "Thermal=${thermalState.compactSummary()}, LocalOnly=${networkGate.isLocalOnly}, KG=${kgFacts.size}"
 
-        if (isOnline && !networkGate.isLocalOnly) {
+        if (isOnline && !networkGate.isLocalOnly && cloudConsentAccepted) {
             val structured = geminiBrain.analyzeFutureSocietyStructured(domain, cleanInput, contextSummary)
             structured.onSuccess { json ->
                 val headline = json.optString("headline", domain.title)

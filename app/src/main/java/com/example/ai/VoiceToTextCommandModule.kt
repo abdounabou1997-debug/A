@@ -117,6 +117,10 @@ class VoiceToTextCommandModule(
         pipeline.cancelListening()
     }
 
+    fun refreshPrivacyStatus() {
+        pipeline.refreshPrivacyStatus()
+    }
+
     fun toggleAutoExecute() {
         _state.update { it.copy(autoExecute = !it.autoExecute) }
     }

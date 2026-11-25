@@ -10,6 +10,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.v2.NetworkGate
 import com.example.data.local.NeuralStateRepository
 import com.example.data.local.SarahDatabase
 import kotlinx.coroutines.CompletableDeferred
@@ -58,6 +59,7 @@ class VoiceInteractionPipelineTest {
 
     @After
     fun tearDown() {
+        NetworkGate.shared.resetForTests()
         db.close()
         installer.modelDir.deleteRecursively()
     }
@@ -268,8 +270,67 @@ class VoiceInteractionPipelineTest {
         scope.cancel()
     }
 
+    @Test
+    fun buildRecognizerIntent_includesPreferOfflineOnlyWhenLocalOnlyEnabled() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val fakeClient = FakeSpeechRecognizerClient(available = true, onDeviceAvailable = false)
+        val pipeline = VoiceInteractionPipeline(
+            context = app,
+            neuralEngine = engine,
+            scope = scope,
+            recognizerFactory = { fakeClient }
+        )
+
+        NetworkGate.shared.setLocalOnly(false)
+        val onlineIntent = pipeline.buildRecognizerIntent()
+        assertFalse(onlineIntent.hasExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE))
+
+        NetworkGate.shared.setLocalOnly(true)
+        val offlineIntent = pipeline.buildRecognizerIntent()
+        assertTrue(offlineIntent.hasExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE))
+        assertTrue(offlineIntent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+
+        pipeline.shutdown()
+        scope.cancel()
+    }
+
+    @Test
+    fun localOnlySpeechStatus_reportsMissingPackNoticeOrOnDeviceActive() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        NetworkGate.shared.setLocalOnly(true)
+
+        val missingPackPipeline = VoiceInteractionPipeline(
+            context = app,
+            neuralEngine = engine,
+            scope = scope,
+            recognizerFactory = { FakeSpeechRecognizerClient(available = true, onDeviceAvailable = false) }
+        )
+        missingPackPipeline.checkAvailability()
+        assertTrue(missingPackPipeline.state.value.offlineSpeechPackMissing)
+        assertFalse(missingPackPipeline.state.value.offlineRecognizerActive)
+        assertEquals(
+            VoiceInteractionPipeline.OFFLINE_SPEECH_PACK_MISSING_NOTICE,
+            missingPackPipeline.state.value.privacyNotice
+        )
+        missingPackPipeline.shutdown()
+
+        val onDevicePipeline = VoiceInteractionPipeline(
+            context = app,
+            neuralEngine = engine,
+            scope = scope,
+            recognizerFactory = { FakeSpeechRecognizerClient(available = true, onDeviceAvailable = true) }
+        )
+        onDevicePipeline.checkAvailability()
+        assertFalse(onDevicePipeline.state.value.offlineSpeechPackMissing)
+        assertTrue(onDevicePipeline.state.value.offlineRecognizerActive)
+        onDevicePipeline.shutdown()
+
+        scope.cancel()
+    }
+
     private class FakeSpeechRecognizerClient(
-        private val available: Boolean
+        private val available: Boolean,
+        private val onDeviceAvailable: Boolean = false
     ) : SpeechRecognizerClient {
         var listener: RecognitionListener? = null
         var lastIntent: Intent? = null
@@ -277,6 +338,11 @@ class VoiceInteractionPipelineTest {
         var destroyed = false
 
         override fun isRecognitionAvailable(): Boolean = available
+
+        override fun isOnDeviceRecognitionAvailable(): Boolean = onDeviceAvailable
+
+        override fun isUsingOnDeviceRecognizer(): Boolean =
+            onDeviceAvailable && NetworkGate.shared.isLocalOnly
 
         override fun setRecognitionListener(listener: RecognitionListener) {
             this.listener = listener

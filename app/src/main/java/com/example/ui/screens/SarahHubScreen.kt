@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -90,6 +91,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -168,6 +170,7 @@ import com.example.ai.v2.SceneType
 import com.example.ai.v2.ThermalGovernanceState
 import com.example.ai.v2.ThermalSeverity
 import com.example.ai.v2.UiEvent
+import com.example.core.security.CloudMemoryLevel
 import com.example.core.security.SarahSettingsState
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.MemoryChunkEntity
@@ -278,6 +281,9 @@ fun SarahHubScreen(
     externalNoirConfirmTrigger: Int = 0,
     onToggleNoirMode: (Boolean) -> Unit = {},
     onConfirmNoirAdultAge: () -> Unit = {},
+    onSetCloudMemoryLevel: (CloudMemoryLevel) -> Unit = {},
+    isDeletingAccount: Boolean = false,
+    onDeleteAccount: () -> Unit = {},
     neuralPulse: NeuralPulseState = NeuralPulseState()
 ) {
     val context = LocalContext.current
@@ -290,6 +296,7 @@ fun SarahHubScreen(
     var showSandboxTerminalDrawer by remember { mutableStateOf(false) }
     var showSandboxFileManager by remember { mutableStateOf(false) }
     var showEscapeHatchSheet by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
     var showNoirAgeConfirmDialog by remember { mutableStateOf(false) }
     var handsFreeVoiceEnabled by remember { mutableStateOf(true) }
     var permissionNotice by remember { mutableStateOf<String?>(null) }
@@ -1499,11 +1506,29 @@ fun SarahHubScreen(
                 onStageUiEvent(UiEvent.RunBenchmark)
             },
             onClearActionLog = onClearActionLog,
+            onSetCloudMemoryLevel = onSetCloudMemoryLevel,
+            isDeletingAccount = isDeletingAccount,
+            onRequestDeleteAccount = {
+                showEscapeHatchSheet = false
+                showDeleteAccountDialog = true
+            },
             onSignOut = {
                 showEscapeHatchSheet = false
                 onSignOut()
             },
             onDismiss = { showEscapeHatchSheet = false }
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        SarahDeleteAccountConfirmDialog(
+            atmosphere = atmosphere,
+            isDeleting = isDeletingAccount,
+            onConfirmDelete = {
+                showDeleteAccountDialog = false
+                onDeleteAccount()
+            },
+            onDismiss = { if (!isDeletingAccount) showDeleteAccountDialog = false }
         )
     }
 
@@ -1516,6 +1541,96 @@ fun SarahHubScreen(
             },
             onDismiss = { showNoirAgeConfirmDialog = false }
         )
+    }
+}
+
+@Composable
+private fun SarahDeleteAccountConfirmDialog(
+    atmosphere: SarahAtmosphere,
+    isDeleting: Boolean,
+    onConfirmDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = atmosphere.surface.copy(alpha = 0.98f),
+            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.70f)),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 460.dp)
+                .testTag("delete_account_confirm_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteForever,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "Delete Account & All Vault Data?",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Text(
+                    text = "You will be asked to re-authenticate with Google before anything is erased. " +
+                        "Once verified, Sarah will permanently delete your Firebase Auth session, your cloud memories/skills/weights/profiles, " +
+                        "and all local Room tables, DataStore settings, Keystore encryption keys, and local model directories. " +
+                        "Note: immutable audit_logs are protected from client deletion by server security rules.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isDeleting,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("delete_account_cancel_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = onConfirmDelete,
+                        enabled = !isDeleting,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("delete_account_confirm_button")
+                    ) {
+                        if (isDeleting) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.onError
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text("Delete Everything", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1624,6 +1739,9 @@ private fun SarahEscapeHatchDialog(
     onOpenStageScene: (SceneType) -> Unit,
     onRunBenchmark: () -> Unit,
     onClearActionLog: () -> Unit,
+    onSetCloudMemoryLevel: (CloudMemoryLevel) -> Unit = {},
+    isDeletingAccount: Boolean = false,
+    onRequestDeleteAccount: () -> Unit = {},
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1716,6 +1834,46 @@ private fun SarahEscapeHatchDialog(
                             onCheckedChange = onToggleLocalOnly,
                             modifier = Modifier.testTag("escape_hatch_local_only_switch")
                         )
+                    }
+                }
+
+                // Cloud Memory Minimization Selector (default NONE)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Memories sent to cloud: ${settings.cloudMemoryLevel.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyanTertiary
+                    )
+                    Text(
+                        text = settings.cloudMemoryLevel.description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        CloudMemoryLevel.entries.forEach { level ->
+                            val selected = level == settings.cloudMemoryLevel
+                            Surface(
+                                onClick = { onSetCloudMemoryLevel(level) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) CyanTertiary.copy(alpha = 0.20f) else atmosphere.surfaceElevated,
+                                border = BorderStroke(1.dp, if (selected) CyanTertiary else atmosphere.border),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("cloud_memory_level_${level.key}")
+                            ) {
+                                Text(
+                                    text = level.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) CyanTertiary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1948,6 +2106,21 @@ private fun SarahEscapeHatchDialog(
                     Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Sign Out of Google Session")
+                }
+
+                OutlinedButton(
+                    onClick = onRequestDeleteAccount,
+                    enabled = !isDeletingAccount,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("escape_hatch_delete_account_button")
+                ) {
+                    Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (isDeletingAccount) "Deleting Account & Vault…" else "Delete my account and data")
                 }
             }
         }
@@ -2223,6 +2396,26 @@ private fun VoiceDialogueDialog(
                     textAlign = TextAlign.Center,
                     maxLines = 2
                 )
+
+                if (!voiceState.privacyNotice.isNullOrBlank()) {
+                    val noticeColor = if (voiceState.offlineSpeechPackMissing) AmberSecondary else EmeraldHealthy
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = noticeColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, noticeColor.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_modal_privacy_notice")
+                    ) {
+                        Text(
+                            text = voiceState.privacyNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = noticeColor,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
 
                 Surface(
                     onClick = { onToggleHandsFree(!handsFreeEnabled) },

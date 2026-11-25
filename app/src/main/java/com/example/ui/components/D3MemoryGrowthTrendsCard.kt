@@ -5,9 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -117,12 +115,6 @@ fun D3MemoryGrowthTrendsCard(
         snapshot.toD3JsonPayload(focusSeries = focusSeries)
     }
     val latestPayload by rememberUpdatedState(jsonPayload)
-
-    val growthHtml = remember(context) {
-        runCatching {
-            context.assets.open("sarah_d3_growth_trends.html").bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-    }
 
     LaunchedEffect(jsonPayload, isLoaded) {
         if (isLoaded) {
@@ -242,34 +234,20 @@ fun D3MemoryGrowthTrendsCard(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             setBackgroundColor(AndroidColor.parseColor("#120F0E"))
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
                             addJavascriptInterface(
                                 SarahGrowthJsBridge { pt -> selectedPoint = pt },
                                 "SarahGrowthBridge"
                             )
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean = true
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    isLoaded = true
-                                    view?.evaluateJavascript(
-                                        "window.renderSarahGrowthTrends(${JSONObject.quote(latestPayload)});",
-                                        null
-                                    )
-                                }
+                            val client = OfflineAssetWebViewSupport.createOfflineClient(ctx) { view ->
+                                isLoaded = true
+                                view?.evaluateJavascript(
+                                    "window.renderSarahGrowthTrends(${JSONObject.quote(latestPayload)});",
+                                    null
+                                )
                             }
+                            OfflineAssetWebViewSupport.configureOfflineOnly(this, client)
                             webViewRef = this
-                            loadDataWithBaseURL(
-                                "https://cdn.jsdelivr.net/",
-                                growthHtml,
-                                "text/html",
-                                "UTF-8",
-                                null
-                            )
+                            loadUrl("${OfflineAssetWebViewSupport.APP_ASSETS_BASE_URL}sarah_d3_growth_trends.html")
                         }
                     },
                     modifier = Modifier.fillMaxWidth()

@@ -36,11 +36,14 @@ import com.example.ai.VoiceInteractionPipeline
 import com.example.ai.VoiceInteractionState
 import com.example.ai.VoiceToTextCommandModule
 import com.example.ai.WeightPruningService
+import com.example.core.security.AccountDeletionCoordinator
+import com.example.core.security.CloudMemoryLevel
 import com.example.core.security.SarahCryptoManager
 import com.example.core.security.SarahPreferences
 import com.example.core.security.SarahSettingsState
 import com.example.core.security.TerminalThemeStyle
 import com.example.data.cloud.SarahCloudRepository
+import kotlinx.coroutines.tasks.await
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.HebbianMemoryNodeEntity
 import com.example.data.local.IncidentAlertEntity
@@ -471,8 +474,13 @@ class SarahViewModel(
         }
     }
 
+    private val _isDeletingAccount = MutableStateFlow(false)
+    val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
+
     fun setLocalOnlyMode(enabled: Boolean) {
         orchestrator.networkGate.setLocalOnly(enabled)
+        voiceInteractionPipeline.refreshPrivacyStatus()
+        voiceCommandModule.refreshPrivacyStatus()
         viewModelScope.launch {
             prefs.setLocalOnlyMode(enabled)
             orchestrator.v2ActionLog.record(
@@ -498,6 +506,93 @@ class SarahViewModel(
             } else {
                 "Local-Only Privacy Mode OFF — cloud sync restored."
             }
+        }
+    }
+
+    fun setCloudConsentAccepted(accepted: Boolean, onPersisted: () -> Unit = {}) {
+        viewModelScope.launch {
+            prefs.setCloudConsentAccepted(accepted)
+            orchestrator.v2ActionLog.record(
+                lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                action = "cloud_consent",
+                tier = com.example.ai.v2.ToolPermissionTier.TIER_B_CONFIRM,
+                outcome = if (accepted) "ACCEPTED" else "DECLINED"
+            )
+            onPersisted()
+        }
+    }
+
+    fun setCloudMemoryLevel(level: CloudMemoryLevel) {
+        viewModelScope.launch {
+            prefs.setCloudMemoryLevel(level)
+            orchestrator.v2ActionLog.record(
+                lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                action = "cloud_memory_level",
+                tier = com.example.ai.v2.ToolPermissionTier.TIER_B_CONFIRM,
+                outcome = level.key
+            )
+            _statusBanner.value = "Cloud memory context set to ${level.label}."
+        }
+    }
+
+    fun deleteAccountAndAllData(
+        activityContext: android.content.Context,
+        credentialManager: androidx.credentials.CredentialManager,
+        onError: (String) -> Unit = {}
+    ) {
+        if (_isDeletingAccount.value) return
+        viewModelScope.launch {
+            _isDeletingAccount.value = true
+            val coordinator = AccountDeletionCoordinator(
+                reauthenticate = {
+                    com.example.ui.auth.GoogleSignInHelper.reauthenticateCurrentUser(
+                        activityContext,
+                        credentialManager
+                    )
+                },
+                getCurrentUserId = {
+                    com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                },
+                deleteCloudData = { uid ->
+                    cloud.deleteAllUserCloudData(uid)
+                },
+                deleteAuthUser = {
+                    val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+                    if (user != null) {
+                        user.delete().await()
+                    }
+                },
+                clearCredentialAndSignOut = {
+                    com.example.ui.auth.GoogleSignInHelper.clearCredentialAndSignOut(credentialManager)
+                },
+                clearLocalDatabase = {
+                    db.clearAllTables()
+                },
+                clearLocalPreferences = {
+                    prefs.clearAll()
+                },
+                deleteVaultKey = {
+                    SarahCryptoManager.deleteVaultKey()
+                },
+                localModelDirectories = {
+                    listOf(
+                        java.io.File(orchestrator.appContext.filesDir, "sarah_model"),
+                        java.io.File(orchestrator.appContext.filesDir, "models"),
+                        java.io.File(orchestrator.appContext.filesDir, "neural_snapshots")
+                    )
+                }
+            )
+            coordinator.executeDeletion().fold(
+                onSuccess = { summary ->
+                    _statusBanner.value = "Account and local vault deleted (${summary.cloudDocsDeleted} cloud records purged)."
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "Account deletion failed before erasure."
+                    _statusBanner.value = msg
+                    onError(msg)
+                }
+            )
+            _isDeletingAccount.value = false
         }
     }
 
@@ -903,6 +998,8 @@ class SarahViewModel(
         viewModelScope.launch {
             runCatching {
                 val metrics = orchestrator.bootstrapForUser(currentUserId)
+                voiceInteractionPipeline.refreshPrivacyStatus()
+                voiceCommandModule.refreshPrivacyStatus()
                 _modelMetrics.value = metrics
                 _architectureSnapshot.value = orchestrator.neuralEngine.getArchitectureSnapshot()
                 refreshLearnedAssociations()

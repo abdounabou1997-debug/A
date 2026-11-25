@@ -10,6 +10,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.ai.SarahModelInstaller
 import com.example.ai.SarahNeuralEngine
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import com.example.core.security.SarahPreferences
 import com.example.data.local.NeuralStateRepository
 import com.example.data.local.SarahDatabase
@@ -33,10 +35,12 @@ class GitHubMonitorWorker(
     override suspend fun doWork(): Result {
         val prefs = SarahPreferences(applicationContext)
         val settings = prefs.settingsFlow.first()
+        NetworkGate.shared.setLocalOnly(settings.localOnlyMode)
         if (!settings.githubMonitorEnabled ||
             settings.localOnlyMode ||
             !settings.allowGithubAccess ||
-            settings.watchedGithubRepos.isEmpty()
+            settings.watchedGithubRepos.isEmpty() ||
+            !NetworkGate.shared.checkAllowed(NetworkFeature.GITHUB)
         ) {
             return Result.success()
         }

@@ -2,6 +2,8 @@ package com.example.data.cloud
 
 import android.content.Context
 import com.example.R
+import com.example.ai.v2.NetworkFeature
+import com.example.ai.v2.NetworkGate
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -12,23 +14,27 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 class SarahCloudRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val networkGate: NetworkGate = NetworkGate.shared
 ) : SarahCloudSyncGateway {
     constructor(context: Context) : this(
         db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         ),
-        auth = Firebase.auth
+        auth = Firebase.auth,
+        networkGate = NetworkGate.shared
     )
 
     private fun requireUserId(): String {
@@ -41,33 +47,39 @@ class SarahCloudRepository(
         return if (candidate.isNotBlank() && candidate.length <= 120) candidate else UUID.randomUUID().toString()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun <T> observeUserCollection(
         collectionName: String,
         orderField: String = "createdAt",
         limitCount: Long = 100L,
         mapper: (List<DocumentSnapshot>) -> List<T>
-    ): Flow<List<T>> = flow {
-        val uid = requireUserId()
-        val path = "users/$uid/$collectionName"
-        emitAll(
-            db.collection("users").document(uid).collection(collectionName)
-                .orderBy(orderField, Query.Direction.DESCENDING)
-                .limit(limitCount)
-                .snapshots()
-                .map { snapshot -> mapper(snapshot.documents) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path, auth)
+    ): Flow<List<T>> = networkGate.snapshot
+        .map { it.localOnlyEnabled }
+        .distinctUntilChanged()
+        .flatMapLatest { localOnly ->
+            if (localOnly || !networkGate.checkAllowed(NetworkFeature.FIRESTORE)) {
+                flowOf(emptyList())
+            } else {
+                val uid = auth.currentUser?.uid ?: return@flatMapLatest flowOf(emptyList())
+                val path = "users/$uid/$collectionName"
+                db.collection("users").document(uid).collection(collectionName)
+                    .orderBy(orderField, Query.Direction.DESCENDING)
+                    .limit(limitCount)
+                    .snapshots()
+                    .map { snapshot -> mapper(snapshot.documents) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val exceptionToLog = firestoreError ?: (error as? Exception)
+                        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(exceptionToLog, OperationType.LIST, path, auth)
+                        }
+                        throw error
                     }
-                    throw error
-                }
-        )
-    }
+            }
+        }
 
     fun observeMemories(): Flow<List<CloudMemoryDoc>> =
         observeUserCollection("memories", limitCount = 120L) { docs ->
@@ -112,6 +124,7 @@ class SarahCloudRepository(
         importance: Double,
         syncedFromLocal: Boolean
     ): String {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(memoryId)
         val docRef = db.collection("users").document(uid).collection("memories").document(id)
@@ -139,6 +152,7 @@ class SarahCloudRepository(
     }
 
     suspend fun getMemoryById(memoryId: String): CloudMemoryDoc? {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val docRef = db.collection("users").document(uid).collection("memories").document(safeId(memoryId))
         return try {
@@ -155,6 +169,7 @@ class SarahCloudRepository(
     }
 
     suspend fun deleteMemory(memoryId: String) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val docRef = db.collection("users").document(uid).collection("memories").document(safeId(memoryId))
         try {
@@ -176,6 +191,7 @@ class SarahCloudRepository(
         promptTemplate: String,
         version: Long
     ) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(skillId)
         val docRef = db.collection("users").document(uid).collection("skills").document(id)
@@ -222,6 +238,7 @@ class SarahCloudRepository(
         proposedDiff: String,
         status: String
     ): String {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(evolutionId)
         val docRef = db.collection("users").document(uid).collection("evolutions").document(id)
@@ -247,6 +264,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun updateEvolutionStatus(evolutionId: String, status: String) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val docRef = db.collection("users").document(uid).collection("evolutions").document(safeId(evolutionId))
         val validStatus = status.takeIf { it in setOf("pending", "applied", "rolled_back") } ?: "pending"
@@ -274,6 +292,7 @@ class SarahCloudRepository(
         latencyMs: Long,
         integrityHash: String
     ): String {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(logId)
         val docRef = db.collection("users").document(uid).collection("audit_logs").document(id)
@@ -312,6 +331,7 @@ class SarahCloudRepository(
         message: String,
         recoveryAction: String
     ): String {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(incidentId)
         val docRef = db.collection("users").document(uid).collection("incidents").document(id)
@@ -338,6 +358,7 @@ class SarahCloudRepository(
     }
 
     suspend fun updateIncidentStatus(incidentId: String, status: String) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val docRef = db.collection("users").document(uid).collection("incidents").document(safeId(incidentId))
         val validStatus = status.takeIf { it in setOf("open", "acknowledged", "resolved") } ?: "acknowledged"
@@ -357,6 +378,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun listMemoriesOnce(limitCount: Long): List<CloudMemoryDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/memories"
         return try {
@@ -384,6 +406,7 @@ class SarahCloudRepository(
         }
 
     override suspend fun listHebbianNodesOnce(limitCount: Long): List<CloudHebbianNodeDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/hebbian_nodes"
         return try {
@@ -414,6 +437,7 @@ class SarahCloudRepository(
         cumulativeReward: Double,
         clientUpdatedAtMs: Long
     ) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(nodeId)
         val docRef = db.collection("users").document(uid).collection("hebbian_nodes").document(id)
@@ -456,6 +480,7 @@ class SarahCloudRepository(
         }
 
     override suspend fun getWeightMatrixById(matrixId: String): CloudWeightMatrixDoc? {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val docRef = db.collection("users").document(uid).collection("weight_matrices").document(safeId(matrixId))
         return try {
@@ -471,6 +496,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun listWeightMatricesOnce(): List<CloudWeightMatrixDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/weight_matrices"
         return try {
@@ -490,6 +516,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun upsertWeightMatrix(doc: CloudWeightMatrixDoc) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(doc.id)
         val docRef = db.collection("users").document(uid).collection("weight_matrices").document(id)
@@ -531,6 +558,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun listSkillsOnce(limitCount: Long): List<CloudSkillDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/skills"
         return try {
@@ -551,6 +579,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun listEvolutionsOnce(limitCount: Long): List<CloudEvolutionDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/evolutions"
         return try {
@@ -578,6 +607,7 @@ class SarahCloudRepository(
         }
 
     override suspend fun listNeuralAssociationsOnce(limitCount: Long): List<CloudNeuralAssociationDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/neural_associations"
         return try {
@@ -597,6 +627,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun upsertNeuralAssociation(doc: CloudNeuralAssociationDoc) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(doc.id)
         val docRef = db.collection("users").document(uid).collection("neural_associations").document(id)
@@ -632,6 +663,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun listActivationStatesOnce(limitCount: Long): List<CloudActivationStateDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/activation_states"
         return try {
@@ -651,6 +683,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun upsertActivationState(doc: CloudActivationStateDoc) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(doc.id.ifBlank { "active_session" })
         val docRef = db.collection("users").document(uid).collection("activation_states").document(id)
@@ -697,6 +730,7 @@ class SarahCloudRepository(
         }
 
     override suspend fun listControllerProfilesOnce(limitCount: Long): List<CloudControllerProfileDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val path = "users/$uid/controller_profiles"
         return try {
@@ -716,6 +750,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun upsertControllerProfile(doc: CloudControllerProfileDoc) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val id = safeId(doc.id)
         val docRef = db.collection("users").document(uid).collection("controller_profiles").document(id)
@@ -761,6 +796,7 @@ class SarahCloudRepository(
     }
 
     override suspend fun deleteControllerProfile(profileId: String) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
         val uid = requireUserId()
         val docRef = db.collection("users").document(uid).collection("controller_profiles").document(safeId(profileId))
         try {
@@ -771,5 +807,45 @@ class SarahCloudRepository(
             handleFirestoreError(e, OperationType.DELETE, docRef.path, auth)
             throw e
         }
+    }
+
+    /**
+     * Deletes all owner-deletable documents under `users/{uid}` in Firestore batches.
+     * Note: `audit_logs` are append-only in `firestore.rules` (client deletes are intentionally
+     * rejected by rules; install the Firebase "Delete User Data" extension to purge server logs).
+     */
+    suspend fun deleteAllUserCloudData(uid: String = requireUserId()): Int {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
+        var deletedDocs = 0
+        val userDoc = db.collection("users").document(uid)
+        for (subcollection in USER_DELETABLE_SUBCOLLECTIONS) {
+            val colRef = userDoc.collection(subcollection)
+            while (true) {
+                val page = colRef.limit(350L).get().await()
+                if (page.isEmpty) break
+                val batch = db.batch()
+                page.documents.forEach { doc ->
+                    batch.delete(doc.reference)
+                    deletedDocs++
+                }
+                batch.commit().await()
+                if (page.size() < 350) break
+            }
+        }
+        return deletedDocs
+    }
+
+    companion object {
+        val USER_DELETABLE_SUBCOLLECTIONS = listOf(
+            "memories",
+            "skills",
+            "evolutions",
+            "incidents",
+            "hebbian_nodes",
+            "weight_matrices",
+            "neural_associations",
+            "activation_states",
+            "controller_profiles"
+        )
     }
 }

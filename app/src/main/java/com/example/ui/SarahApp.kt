@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.os.Build
 import android.provider.MediaStore
@@ -282,6 +283,7 @@ private fun MainSarahWorkspace(
     val benchReport by viewModel.benchReport.collectAsStateWithLifecycle()
     val isRunningBench by viewModel.isRunningBench.collectAsStateWithLifecycle()
     val predictiveSuggestions by viewModel.predictiveSuggestions.collectAsStateWithLifecycle()
+    val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
 
     LaunchedEffect(hebbianNodes.size) {
         viewModel.refreshQuantumDiagnostics()
@@ -297,6 +299,7 @@ private fun MainSarahWorkspace(
     var fileManagerTriggerCount by remember { mutableIntStateOf(0) }
     var noirConfirmTriggerCount by remember { mutableIntStateOf(0) }
     var livePromptSignal by remember { mutableStateOf("") }
+    var pendingCloudTurn by remember { mutableStateOf<PendingCloudChatTurn?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
@@ -561,6 +564,11 @@ private fun MainSarahWorkspace(
                                 externalNoirConfirmTrigger = noirConfirmTriggerCount,
                                 onToggleNoirMode = { enabled -> viewModel.toggleStealthDarkMode(enabled) },
                                 onConfirmNoirAdultAge = viewModel::confirmAdultAgeAndSummonDarkMode,
+                                onSetCloudMemoryLevel = viewModel::setCloudMemoryLevel,
+                                isDeletingAccount = isDeletingAccount,
+                                onDeleteAccount = {
+                                    viewModel.deleteAccountAndAllData(context, credentialManager)
+                                },
                                 neuralPulse = neuralPulse,
                                 workspaceFiles = workspaceFiles,
                                 onPromptTextChanged = { livePromptSignal = it },
@@ -851,7 +859,11 @@ private fun MainSarahWorkspace(
                                             GoogleSignInHelper.signOut(credentialManager, scope)
                                         }
                                         null -> {
-                                            viewModel.sendMessage(text, bmp, viaVoice, onDone)
+                                            if (!settings.localOnlyMode && telemetry.isOnline && !settings.cloudConsentAccepted) {
+                                                pendingCloudTurn = PendingCloudChatTurn(text, bmp, viaVoice, onDone)
+                                            } else {
+                                                viewModel.sendMessage(text, bmp, viaVoice, onDone)
+                                            }
                                         }
                                     }
                                 },
@@ -1084,9 +1096,55 @@ private fun MainSarahWorkspace(
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
+
+            pendingCloudTurn?.let { turn ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pendingCloudTurn = null },
+                    title = { Text("Enable Hybrid Cloud Brain (Gemini)?") },
+                    text = {
+                        Text(
+                            "Your message, recent chat and selected memories are sent to Google (Gemini). " +
+                                "Current memory scope: ${settings.cloudMemoryLevel.label} (${settings.cloudMemoryLevel.description})."
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.Button(
+                            onClick = {
+                                pendingCloudTurn = null
+                                viewModel.setCloudConsentAccepted(true) {
+                                    viewModel.sendMessage(turn.text, turn.bitmap, turn.viaVoice, turn.onDone)
+                                }
+                            },
+                            modifier = Modifier.testTag("cloud_consent_allow_button")
+                        ) {
+                            Text("Allow Cloud Brain")
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = {
+                                pendingCloudTurn = null
+                                viewModel.setLocalOnlyMode(true)
+                                viewModel.sendMessage(turn.text, turn.bitmap, turn.viaVoice, turn.onDone)
+                            },
+                            modifier = Modifier.testTag("cloud_consent_local_only_button")
+                        ) {
+                            Text("Stay Local-Only")
+                        }
+                    },
+                    modifier = Modifier.testTag("cloud_consent_dialog")
+                )
+            }
         }
     }
 }
+
+private data class PendingCloudChatTurn(
+    val text: String,
+    val bitmap: Bitmap?,
+    val viaVoice: Boolean,
+    val onDone: ((String) -> Unit)?
+)
 
 @Composable
 private fun SkillOverlayTopBar(
