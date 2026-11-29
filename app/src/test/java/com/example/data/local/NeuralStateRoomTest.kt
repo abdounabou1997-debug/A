@@ -176,7 +176,8 @@ class NeuralStateRoomTest {
                 SarahDatabase.MIGRATION_1_2,
                 SarahDatabase.MIGRATION_2_3,
                 SarahDatabase.MIGRATION_3_4,
-                SarahDatabase.MIGRATION_4_5
+                SarahDatabase.MIGRATION_4_5,
+                SarahDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -254,7 +255,8 @@ class NeuralStateRoomTest {
                 SarahDatabase.MIGRATION_1_2,
                 SarahDatabase.MIGRATION_2_3,
                 SarahDatabase.MIGRATION_3_4,
-                SarahDatabase.MIGRATION_4_5
+                SarahDatabase.MIGRATION_4_5,
+                SarahDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()

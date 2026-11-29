@@ -11,9 +11,11 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -21,7 +23,13 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.VisibleForTesting
+import com.example.appscli.AccessibilityScreenAutomationDriver
+import com.example.appscli.DriverActionResult
+import com.example.appscli.ScreenNodeInfo
+import com.example.appscli.ScreenSnapshot
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +65,12 @@ class SarahControllerAccessibilityService : AccessibilityService() {
     private var lastDragY: Float = 0f
     private var lastDragDispatchMs: Long = 0L
 
+    @Volatile
+    private var lastActivePackage: String? = null
+
+    @Volatile
+    private var lastWindowTitle: String? = null
+
     @VisibleForTesting
     internal val dispatchedDescriptionsForTest = mutableListOf<GestureDescription>()
 
@@ -71,6 +85,7 @@ class SarahControllerAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isServiceActive = true
+        activeInstance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
 
@@ -92,9 +107,10 @@ class SarahControllerAccessibilityService : AccessibilityService() {
                     cursorView?.updateCursor(
                         x = snap.predictedX,
                         y = snap.predictedY,
-                        visible = snap.cursorEnabled && (snap.connected || snap.overlayVisible || snap.isDragPressed),
+                        visible = snap.cursorEnabled && (snap.connected || snap.overlayVisible || snap.isDragPressed || snap.headTrackingActive),
                         dragPressed = snap.isDragPressed,
-                        latencySavedMs = snap.predictedLatencySavedMs
+                        latencySavedMs = snap.predictedLatencySavedMs,
+                        dwellProgress = snap.dwellProgress
                     )
                 }
             }
@@ -126,7 +142,18 @@ class SarahControllerAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Window state updates handled passively; gestures and cursor updates are controller-driven.
+        val pkg = event?.packageName?.toString()?.takeIf { it.isNotBlank() }
+        if (pkg != null) {
+            lastActivePackage = pkg
+        }
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val title = event.text?.mapNotNull { it?.toString()?.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.joinToString(" ")
+            if (!title.isNullOrBlank()) {
+                lastWindowTitle = title
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -152,6 +179,9 @@ class SarahControllerAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         isServiceActive = false
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         finishActiveDragIfNeeded()
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         (activeHub ?: DualShock4ControllerHub.activeInstance)?.setAccessibilityEnabled(false)
@@ -160,6 +190,211 @@ class SarahControllerAccessibilityService : AccessibilityService() {
         collectJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    fun dumpActiveScreenSnapshot(): ScreenSnapshot? {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return null
+        val collected = mutableListOf<ScreenNodeInfo>()
+        collectNodeTree(root, depth = 0, out = collected)
+        val pkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: lastActivePackage
+        return ScreenSnapshot(
+            activePackage = pkg,
+            windowTitle = lastWindowTitle,
+            nodes = collected
+        )
+    }
+
+    fun performCliTap(selector: String, cachedSnapshot: ScreenSnapshot?): DriverActionResult {
+        val coords = AccessibilityScreenAutomationDriver.parseCoordinates(selector)
+        if (coords != null) {
+            val (x, y) = coords
+            val specs = activeHub?.state?.value?.deviceSpecs ?: ControllerDeviceSpecs()
+            val maxX = (specs.screenWidthPx.toFloat() - 2f).coerceAtLeast(2f)
+            val maxY = (specs.screenHeightPx.toFloat() - 2f).coerceAtLeast(2f)
+            dispatchSystemGesture(buildTapGesture(x.toFloat(), y.toFloat(), maxX, maxY))
+            val matched = cachedSnapshot?.let { AccessibilityScreenAutomationDriver.findTapTarget(selector, it) }
+            return DriverActionResult(true, "Tapped screen coordinates ($x, $y).", matched)
+        }
+
+        val snapshot = cachedSnapshot ?: dumpActiveScreenSnapshot()
+            ?: return DriverActionResult(false, "No active window root available.")
+        val target = AccessibilityScreenAutomationDriver.findTapTarget(selector, snapshot)
+            ?: return DriverActionResult(false, "Could not find UI element matching '$selector'.")
+
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+        val liveNode = root?.let { findLiveNodeForInfo(it, target) }
+        if (liveNode != null && clickNodeOrAncestor(liveNode)) {
+            return DriverActionResult(true, "Tapped '${target.primaryLabel}'.", target)
+        }
+
+        val specs = activeHub?.state?.value?.deviceSpecs ?: ControllerDeviceSpecs()
+        val maxX = (specs.screenWidthPx.toFloat() - 2f).coerceAtLeast(2f)
+        val maxY = (specs.screenHeightPx.toFloat() - 2f).coerceAtLeast(2f)
+        if (target.boundsRight > 0 && target.boundsBottom > 0) {
+            dispatchSystemGesture(
+                buildTapGesture(
+                    x = target.centerX.toFloat(),
+                    y = target.centerY.toFloat(),
+                    maxX = maxX,
+                    maxY = maxY
+                )
+            )
+            return DriverActionResult(true, "Tapped '${target.primaryLabel}' at (${target.centerX},${target.centerY}).", target)
+        }
+        return DriverActionResult(false, "Element '${target.primaryLabel}' is not clickable.", target)
+    }
+
+    fun performCliType(text: String): DriverActionResult {
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+            ?: return DriverActionResult(false, "No active window root available.")
+        val targetNode = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+            ?: findFirstEditableNode(root)
+            ?: return DriverActionResult(false, "No focused or editable text field found on screen.")
+
+        if (targetNode.isPassword) {
+            return DriverActionResult(false, "BLOCKED: Refusing automated text entry into password field.")
+        }
+
+        targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val ok = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return if (ok) {
+            DriverActionResult(true, "Typed ${text.length} characters into focused field.")
+        } else {
+            DriverActionResult(false, "Target field rejected text input.")
+        }
+    }
+
+    fun performCliScroll(direction: String): DriverActionResult {
+        val dir = direction.trim().lowercase(Locale.US)
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+        val scrollable = root?.let { findFirstScrollableNode(it) }
+        if (scrollable != null) {
+            val action = when (dir) {
+                "up", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            }
+            if (scrollable.performAction(action)) {
+                return DriverActionResult(true, "Scrolled $dir.")
+            }
+        }
+
+        val specs = activeHub?.state?.value?.deviceSpecs ?: ControllerDeviceSpecs()
+        val w = specs.screenWidthPx.toFloat().coerceAtLeast(400f)
+        val h = specs.screenHeightPx.toFloat().coerceAtLeast(800f)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val swipe = when (dir) {
+            "up" -> buildSwipeGesture(cx, h * 0.35f, cx, h * 0.72f, 220L, w - 2f, h - 2f)
+            "left" -> buildSwipeGesture(w * 0.25f, cy, w * 0.78f, cy, 220L, w - 2f, h - 2f)
+            "right" -> buildSwipeGesture(w * 0.78f, cy, w * 0.25f, cy, 220L, w - 2f, h - 2f)
+            else -> buildSwipeGesture(cx, h * 0.72f, cx, h * 0.35f, 220L, w - 2f, h - 2f)
+        }
+        dispatchSystemGesture(swipe)
+        return DriverActionResult(true, "Swiped to scroll $dir.")
+    }
+
+    fun performCliBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun performCliHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    private fun collectNodeTree(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+        out: MutableList<ScreenNodeInfo>
+    ) {
+        if (depth > 16 || out.size >= 120) return
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val rawText = if (node.isPassword) "[PASSWORD]" else node.text?.toString()?.trim()
+        val desc = if (node.isPassword) null else node.contentDescription?.toString()?.trim()
+        val viewId = node.viewIdResourceName
+        val relevant = node.isClickable ||
+            node.isEditable ||
+            node.isScrollable ||
+            node.isPassword ||
+            !rawText.isNullOrBlank() ||
+            !desc.isNullOrBlank()
+        if (relevant && node.isVisibleToUser) {
+            out.add(
+                ScreenNodeInfo(
+                    index = out.size,
+                    viewId = viewId,
+                    text = rawText,
+                    contentDescription = desc,
+                    className = node.className?.toString(),
+                    clickable = node.isClickable,
+                    editable = node.isEditable,
+                    scrollable = node.isScrollable,
+                    isPassword = node.isPassword,
+                    boundsLeft = rect.left,
+                    boundsTop = rect.top,
+                    boundsRight = rect.right,
+                    boundsBottom = rect.bottom
+                )
+            )
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectNodeTree(child, depth + 1, out)
+        }
+    }
+
+    private fun findLiveNodeForInfo(root: AccessibilityNodeInfo, target: ScreenNodeInfo): AccessibilityNodeInfo? {
+        val rect = Rect()
+        root.getBoundsInScreen(rect)
+        val sameBounds = rect.left == target.boundsLeft &&
+            rect.top == target.boundsTop &&
+            rect.right == target.boundsRight &&
+            rect.bottom == target.boundsBottom
+        val sameId = target.viewId != null && root.viewIdResourceName == target.viewId
+        val sameText = !target.text.isNullOrBlank() && root.text?.toString()?.trim() == target.text
+        val sameDesc = !target.contentDescription.isNullOrBlank() &&
+            root.contentDescription?.toString()?.trim() == target.contentDescription
+        if ((sameBounds && (sameText || sameDesc || sameId)) || (sameId && sameText)) {
+            return root
+        }
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            val hit = findLiveNodeForInfo(child, target)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun clickNodeOrAncestor(node: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (cur != null && hops < 5) {
+            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            cur = cur.parent
+            hops += 1
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    private fun findFirstEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isEditable && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val hit = findFirstEditableNode(child)
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    private fun findFirstScrollableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isScrollable && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val hit = findFirstScrollableNode(child)
+            if (hit != null) return hit
+        }
+        return null
     }
 
     @VisibleForTesting
@@ -360,6 +595,10 @@ class SarahControllerAccessibilityService : AccessibilityService() {
         var isServiceActive: Boolean = false
             private set
 
+        @Volatile
+        internal var activeInstance: SarahControllerAccessibilityService? = null
+            private set
+
         internal fun buildTapGesture(
             x: Float,
             y: Float,
@@ -423,6 +662,8 @@ private class CursorReticleOverlayView(context: Context) : View(context) {
     private var drawCursor: Boolean = false
     private var isDragPressed: Boolean = false
     private var latencyMs: Float = 0f
+    private var dwellProgress: Float = 0f
+    private val dwellArcBounds = android.graphics.RectF()
 
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(68, 109, 211, 181)
@@ -442,6 +683,12 @@ private class CursorReticleOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 5.5f
     }
+    private val dwellArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(248, 109, 211, 181)
+        style = Paint.Style.STROKE
+        strokeWidth = 7.0f
+        strokeCap = Paint.Cap.ROUND
+    }
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(200, 255, 255, 255)
         style = Paint.Style.STROKE
@@ -457,13 +704,15 @@ private class CursorReticleOverlayView(context: Context) : View(context) {
         y: Float,
         visible: Boolean,
         dragPressed: Boolean,
-        latencySavedMs: Float
+        latencySavedMs: Float,
+        dwellProgress: Float = 0f
     ) {
         cursorX = x
         cursorY = y
         drawCursor = visible
         isDragPressed = dragPressed
         latencyMs = latencySavedMs
+        this.dwellProgress = dwellProgress.coerceIn(0f, 1f)
         postInvalidateOnAnimation()
     }
 
@@ -477,6 +726,16 @@ private class CursorReticleOverlayView(context: Context) : View(context) {
 
         canvas.drawCircle(cursorX, cursorY, 24f + radiusBoost, activeHalo)
         canvas.drawCircle(cursorX, cursorY, ringRadius, activeRing)
+        if (dwellProgress > 0.02f) {
+            val dwellRadius = 26.5f
+            dwellArcBounds.set(
+                cursorX - dwellRadius,
+                cursorY - dwellRadius,
+                cursorX + dwellRadius,
+                cursorY + dwellRadius
+            )
+            canvas.drawArc(dwellArcBounds, -90f, 360f * dwellProgress, false, dwellArcPaint)
+        }
         // Minimal precision crosshair micro-ticks
         canvas.drawLine(cursorX - 21f, cursorY, cursorX - 16f, cursorY, tickPaint)
         canvas.drawLine(cursorX + 16f, cursorY, cursorX + 21f, cursorY, tickPaint)

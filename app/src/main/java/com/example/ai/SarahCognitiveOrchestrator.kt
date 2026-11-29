@@ -40,6 +40,7 @@ import com.example.integrations.WebRefinementReport
 import com.example.integrations.WebResearchService
 import com.example.integrations.WebResearchTool
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -148,6 +149,74 @@ class SarahCognitiveOrchestrator(
     val hybridCognitiveEngine = com.example.ai.v2.HybridCognitiveEngine(thermalGovernor, networkGate, v2ActionLog)
     val geminiHybridBrain = com.example.ai.v2.SarahGeminiHybridBrain(networkGate)
     val futureSocietyEngine = com.example.ai.v2.FutureSocietyEngine(geminiHybridBrain, networkGate)
+    val appsCliEngine = com.example.appscli.SarahAppsCliEngine(context)
+    val shortcutSyncManager = com.example.shortcuts.CommandShortcutSyncManager(
+        dao = db.commandShortcutDao(),
+        cloud = cloud
+    )
+    val shortcutEngine = com.example.shortcuts.CommandShortcutEngine(shortcutSyncManager)
+    val facePoseEstimator: com.example.headtracking.FacePoseEstimator = com.example.headtracking.MlKitFacePoseEstimator()
+    val headGazeController: com.example.headtracking.HeadGazeNavigationController =
+        com.example.headtracking.HeadGazeNavigationController(
+            sink = com.example.headtracking.DualShock4HeadGazeSink(controllerHub),
+            onConfigChanged = { cfg ->
+                monitorScope.launch {
+                    prefs.saveHeadTrackingConfig(cfg)
+                }
+            }
+        )
+
+    fun createShortcutExecutionEnvironment(): com.example.shortcuts.ShortcutExecutionEnvironment {
+        return com.example.shortcuts.ShortcutExecutionEnvironment(
+            executeAppsCli = { command, confirmed ->
+                val effectiveCmd = if (confirmed && !command.contains("--confirm")) {
+                    "$command --confirm"
+                } else {
+                    command
+                }
+                appsCliEngine.execute(effectiveCmd, fromAiTool = false)
+            },
+            dispatchLaunchIntent = { intent, summary, chooserTitle ->
+                dispatchAppsCliLaunchIntent(intent, summary, chooserTitle)
+            },
+            executeTerminal = { uid, command ->
+                executeTerminalCommand(uid, command)
+            },
+            executeAskSarah = { uid, prompt ->
+                var finalReply = ""
+                respondStreaming(
+                    userId = uid,
+                    query = prompt,
+                    attachedBitmap = null,
+                    viaVoice = false,
+                    allowShortcutMatch = false
+                ).collect { upd ->
+                    if (upd is SarahStreamUpdate.Complete) {
+                        finalReply = upd.message.text
+                    }
+                }
+                finalReply.ifBlank { "Completed ask step." }
+            },
+            setLocalOnlyMode = { enabled ->
+                prefs.setLocalOnlyMode(enabled)
+                networkGate.setLocalOnly(enabled)
+            },
+            recordAudit = { uid, action, pipeline, detail, status, latencyMs ->
+                recordAudit(uid, action, pipeline, detail, status, latencyMs)
+            }
+        )
+    }
+
+    @Volatile
+    private var pendingTerminalAppsCliCommand: String? = null
+
+    private val appsCliToolNames = setOf(
+        "apps_discover",
+        "apps_control",
+        "screen_inspect",
+        "screen_interact",
+        "notifications_cli"
+    )
 
     private val _toolAndroidIntents = MutableSharedFlow<com.example.ai.v2.ToolExecutionOutcome>(extraBufferCapacity = 8)
     val toolAndroidIntents = _toolAndroidIntents.asSharedFlow()
@@ -184,7 +253,9 @@ class SarahCognitiveOrchestrator(
             if (savedSettings.persistedStageJson.isNotBlank()) {
                 sceneDirector.restoreSnapshotJson(savedSettings.persistedStageJson)
             }
+            headGazeController.applyConfig(savedSettings.headTrackingConfig, notifyPersistence = false)
         }
+        runCatching { shortcutSyncManager.ensureSeeded(userId) }
         val existingSkills = db.skillDao().getSkillsSnapshot(userId)
         if (existingSkills.isEmpty()) {
             val seedSkills = listOf(
@@ -275,7 +346,8 @@ class SarahCognitiveOrchestrator(
         query: String,
         attachedBitmap: Bitmap? = null,
         viaVoice: Boolean = false,
-        recentHistory: List<Pair<Boolean, String>> = emptyList()
+        recentHistory: List<Pair<Boolean, String>> = emptyList(),
+        allowShortcutMatch: Boolean = true
     ): Flow<SarahStreamUpdate> = flow {
         val startMs = System.currentTimeMillis()
         val settings = prefs.settingsFlow.first()
@@ -359,6 +431,84 @@ class SarahCognitiveOrchestrator(
             return@flow
         }
 
+        // Command Shortcut Confirmation / Trigger Chain Interception
+        if (attachedBitmap == null && allowShortcutMatch) {
+            val shortcutEnv = createShortcutExecutionEnvironment()
+            val pendingShortcutState = shortcutEngine.executionState.value
+            if (pendingShortcutState.isPausedForConfirmation) {
+                if (shortcutEngine.isConfirmationUtterance(query)) {
+                    emit(SarahStreamUpdate.Trace("Resuming confirmed shortcut '${pendingShortcutState.shortcutName}'..."))
+                    val resumed = shortcutEngine.approveAndResumePending(userId, shortcutEnv)
+                    if (resumed != null) {
+                        val reply = com.example.shortcuts.CommandShortcutEngine.formatExecutionMarkdown(resumed)
+                        val totalLatency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        traces.add("Shortcut Resumed")
+                        emit(
+                            SarahStreamUpdate.Complete(
+                                SarahChatMessage(
+                                    isUser = false,
+                                    text = reply,
+                                    expert = CognitiveExpert.SYSTEM_TERMINAL,
+                                    confidence = if (resumed.status == com.example.shortcuts.ShortcutExecutionStatus.COMPLETED) 0.99f else 0.88f,
+                                    toolTraces = traces,
+                                    latencyMs = totalLatency,
+                                    prosodySpokenText = resumed.summaryMessage
+                                )
+                            )
+                        )
+                        return@flow
+                    }
+                } else if (shortcutEngine.isCancelUtterance(query)) {
+                    val cancelled = shortcutEngine.cancelPendingShortcut(userId, shortcutEnv)
+                    if (cancelled != null) {
+                        val totalLatency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        emit(
+                            SarahStreamUpdate.Complete(
+                                SarahChatMessage(
+                                    isUser = false,
+                                    text = cancelled.summaryMessage,
+                                    expert = CognitiveExpert.SYSTEM_TERMINAL,
+                                    confidence = 0.95f,
+                                    toolTraces = traces + "Shortcut Cancelled",
+                                    latencyMs = totalLatency
+                                )
+                            )
+                        )
+                        return@flow
+                    }
+                }
+            }
+
+            val matchedShortcut = shortcutEngine.findEnabledMatch(userId, query)
+            if (matchedShortcut != null) {
+                emit(SarahStreamUpdate.Trace("Running Shortcut Chain '${matchedShortcut.name}' (${matchedShortcut.steps.size} steps)..."))
+                val finalState = shortcutEngine.executeShortcut(
+                    userId = userId,
+                    shortcut = matchedShortcut,
+                    env = shortcutEnv,
+                    viaVoice = viaVoice
+                )
+                traces.add("Shortcut: ${matchedShortcut.name}")
+                traces.add("Steps: ${finalState.stepOutcomes.size}/${matchedShortcut.steps.size}")
+                val reply = com.example.shortcuts.CommandShortcutEngine.formatExecutionMarkdown(finalState)
+                val totalLatency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                emit(
+                    SarahStreamUpdate.Complete(
+                        SarahChatMessage(
+                            isUser = false,
+                            text = reply,
+                            expert = CognitiveExpert.SYSTEM_TERMINAL,
+                            confidence = if (finalState.status == com.example.shortcuts.ShortcutExecutionStatus.COMPLETED) 0.99f else 0.88f,
+                            toolTraces = traces,
+                            latencyMs = totalLatency,
+                            prosodySpokenText = finalState.summaryMessage
+                        )
+                    )
+                )
+                return@flow
+            }
+        }
+
         emit(SarahStreamUpdate.Trace("Routing via Sarah-Neural MLP (384→64→8) & v2 3-Lane Governor..."))
         val inference = neuralEngine.processInput(query)
         val effectiveExpert = if (attachedBitmap != null) CognitiveExpert.VISION_AUDIO else inference.expert
@@ -389,10 +539,15 @@ class SarahCognitiveOrchestrator(
                     sceneDirector.open(it)
                 }
             }
+            var toolReplyOverride: String? = null
             if (v2Decision.toolCall != null && v2Decision.pendingConfirmation == null) {
-                executeApprovedV2Tool(userId, v2Decision.toolCall)
+                val execOut = executeApprovedV2Tool(userId, v2Decision.toolCall)
+                if (v2Decision.toolCall.tool.name in appsCliToolNames) {
+                    toolReplyOverride = stripUntrustedDelimitersForDisplay(execOut)
+                }
             }
-            val cleanVisible = com.example.ai.v2.ProsodyPlanParser.stripMarkers(v2Decision.immediateReply)
+            val rawReply = toolReplyOverride ?: v2Decision.immediateReply
+            val cleanVisible = com.example.ai.v2.ProsodyPlanParser.stripMarkers(rawReply)
             val totalLatency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             traces.add(v2Decision.trace)
             emit(
@@ -405,7 +560,7 @@ class SarahCognitiveOrchestrator(
                         toolTraces = traces,
                         latencyMs = totalLatency,
                         inferenceLane = v2Decision.lane,
-                        prosodySpokenText = v2Decision.immediateReply
+                        prosodySpokenText = rawReply
                     )
                 )
             )
@@ -1021,6 +1176,51 @@ class SarahCognitiveOrchestrator(
     }
 
     suspend fun executeApprovedV2Tool(userId: String, call: com.example.ai.v2.ValidatedToolCall): String {
+        if (call.tool.name in appsCliToolNames) {
+            val cliCmd = buildAppsCliFromToolCall(call)
+            val outcome = appsCliEngine.execute(cliCmd, fromAiTool = true)
+            recordAudit(
+                userId = userId,
+                action = outcome.auditActionName,
+                pipeline = "APPS_CLI",
+                detail = "tool=${call.tool.name} exit=${outcome.exitCode} cmd='$cliCmd'",
+                status = when {
+                    outcome.blockedSecureScreen -> "DENIED"
+                    outcome.requiresConfirmation -> "WARNING"
+                    outcome.exitCode == 0 -> "SUCCESS"
+                    else -> "WARNING"
+                },
+                latencyMs = 6L
+            )
+            v2ActionLog.record(
+                lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                action = "${call.tool.name}:${outcome.actionCategory.lowercase(Locale.US)}",
+                tier = call.tool.tier,
+                outcome = when {
+                    outcome.blockedSecureScreen -> "BLOCKED_SECURE"
+                    outcome.requiresConfirmation -> "AWAITING_CONFIRM"
+                    outcome.exitCode == 0 -> "EXECUTED"
+                    else -> "ERROR_${outcome.exitCode}"
+                }
+            )
+            if (outcome.requiresConfirmation) {
+                val confirmedCall = call.copy(args = call.args + ("confirm" to "true"))
+                sceneDirector.showConfirmation(
+                    com.example.ai.v2.PendingToolConfirmation(
+                        call = confirmedCall,
+                        humanSummary = outcome.confirmationSummary ?: "Confirm ${call.tool.name}",
+                        riskNote = outcome.confirmationRiskNote ?: "Sensitive device action. Say 'yes' or tap Approve."
+                    )
+                )
+                return outcome.humanText
+            }
+            outcome.launchIntent?.let { intent ->
+                dispatchAppsCliLaunchIntent(intent, outcome.humanText, outcome.chooserTitle)
+            }
+            sceneDirector.clearConfirmation()
+            return outcome.humanText
+        }
+
         val sysOutcome = com.example.ai.v2.SarahToolExecutor.executeSystemTool(context, call)
         val resultSummary = when (call.tool.name) {
             "set_alarm" -> {
@@ -1062,6 +1262,132 @@ class SarahCognitiveOrchestrator(
         )
         sceneDirector.clearConfirmation()
         return resultSummary
+    }
+
+    private fun stripUntrustedDelimitersForDisplay(text: String): String {
+        return text.lines()
+            .filterNot { it.startsWith("<<<UNTRUSTED_DATA") || it.startsWith("<<<END_UNTRUSTED_DATA") }
+            .joinToString("\n")
+            .trim()
+    }
+
+    private fun quoteCliArg(arg: String): String {
+        val trimmed = arg.trim()
+        return if (trimmed.isEmpty()) "\"\"" else if (trimmed.any { it.isWhitespace() || it == '"' }) {
+            "\"${trimmed.replace("\"", "\\\"")}\""
+        } else {
+            trimmed
+        }
+    }
+
+    private fun buildAppsCliFromToolCall(call: com.example.ai.v2.ValidatedToolCall): String {
+        val confirmFlag = if (call.args["confirm"].equals("true", ignoreCase = true)) " --confirm" else ""
+        return when (call.tool.name) {
+            "apps_discover" -> {
+                val sub = call.args["subcommand"]?.lowercase(Locale.US) ?: "list"
+                val allFlag = if (call.args["all"].equals("true", ignoreCase = true)) " --all" else ""
+                val refreshFlag = if (call.args["refresh"].equals("true", ignoreCase = true)) " --refresh" else ""
+                when (sub) {
+                    "doctor" -> "doctor"
+                    "search" -> "apps search ${quoteCliArg(call.args["query"] ?: call.args["target"] ?: "")}"
+                    "info" -> "apps info ${quoteCliArg(call.args["target"] ?: call.args["query"] ?: "")}"
+                    "guide" -> "apps guide ${quoteCliArg(call.args["target"] ?: call.args["query"] ?: "")}$refreshFlag"
+                    else -> "apps list$allFlag"
+                }
+            }
+            "apps_control" -> {
+                val sub = call.args["subcommand"]?.lowercase(Locale.US) ?: "open"
+                val pkg = quoteCliArg(call.args["pkg"].orEmpty())
+                if (sub == "intent") {
+                    val action = call.args["action"]?.lowercase(Locale.US) ?: "view"
+                    val extras = call.args["extras"]?.trim().orEmpty()
+                    val extrasPart = if (extras.isNotBlank()) " $extras" else ""
+                    "apps intent $pkg $action$extrasPart$confirmFlag"
+                } else {
+                    "apps open $pkg"
+                }
+            }
+            "screen_inspect" -> "screen read"
+            "screen_interact" -> {
+                val action = call.args["action"]?.lowercase(Locale.US) ?: "read"
+                when (action) {
+                    "tap" -> "screen tap ${quoteCliArg(call.args["target"].orEmpty())}$confirmFlag"
+                    "type" -> "screen type ${quoteCliArg(call.args["text"] ?: call.args["target"] ?: "")}$confirmFlag"
+                    "scroll" -> "screen scroll ${call.args["direction"]?.lowercase(Locale.US) ?: "down"}"
+                    "back" -> "screen back"
+                    "home" -> "screen home"
+                    else -> "screen read"
+                }
+            }
+            "notifications_cli" -> {
+                val sub = call.args["subcommand"]?.lowercase(Locale.US) ?: "list"
+                if (sub == "open") {
+                    "notifications open ${quoteCliArg(call.args["id"].orEmpty())}$confirmFlag"
+                } else {
+                    "notifications list"
+                }
+            }
+            else -> "doctor"
+        }
+    }
+
+    private fun dispatchAppsCliLaunchIntent(
+        intent: android.content.Intent,
+        summary: String,
+        chooserTitle: String? = null
+    ) {
+        val outcome = com.example.ai.v2.ToolExecutionOutcome(
+            summary = summary,
+            androidIntent = intent,
+            chooserTitle = chooserTitle
+        )
+        if (_toolAndroidIntents.subscriptionCount.value > 0) {
+            _toolAndroidIntents.tryEmit(outcome)
+        } else {
+            runCatching {
+                val finalIntent = chooserTitle?.let {
+                    android.content.Intent.createChooser(intent, it)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                } ?: intent
+                context.startActivity(finalIntent)
+            }
+        }
+    }
+
+    private fun buildConfirmToolCallForAppsCli(confirmedCmd: String): com.example.ai.v2.ValidatedToolCall? {
+        val parsed = (com.example.appscli.AppsCliParser.parse(confirmedCmd) as? com.example.appscli.AppsCliParser.ParseResult.Success)
+            ?.command ?: return null
+        val json = when (parsed) {
+            is com.example.appscli.AppsCliCommand.AppsIntent ->
+                org.json.JSONObject().put("tool", "apps_control").put(
+                    "args",
+                    org.json.JSONObject()
+                        .put("subcommand", "intent")
+                        .put("pkg", parsed.packageOrName)
+                        .put("action", parsed.action)
+                        .put("extras", parsed.extras.joinToString(" ") { quoteCliArg(it) })
+                        .put("confirm", "true")
+                )
+            is com.example.appscli.AppsCliCommand.ScreenTap ->
+                org.json.JSONObject().put("tool", "screen_interact").put(
+                    "args",
+                    org.json.JSONObject()
+                        .put("action", "tap")
+                        .put("target", parsed.target)
+                        .put("confirm", "true")
+                )
+            is com.example.appscli.AppsCliCommand.NotificationsOpen ->
+                org.json.JSONObject().put("tool", "notifications_cli").put(
+                    "args",
+                    org.json.JSONObject()
+                        .put("subcommand", "open")
+                        .put("id", parsed.id)
+                        .put("confirm", "true")
+                )
+            else -> return null
+        }
+        return (com.example.ai.v2.SarahToolRegistry.validateJsonCall(json.toString())
+            as? com.example.ai.v2.ToolValidationResult.Valid)?.call
     }
 
     private fun buildSarahResponse(
@@ -1337,9 +1663,23 @@ class SarahCognitiveOrchestrator(
             )
         }
 
+        var auditPipelineOverride: String? = null
+        var auditActionOverride: String? = null
+
         val result: Pair<String, Int> = when (verb) {
             "help" -> buildString {
                 appendLine("Sarah-Neural Console v1.0 — Available Commands:")
+                appendLine("  apps list [--all] [--json]        Discover installed apps")
+                appendLine("  apps info <pkg|name> [--json]     Inspect app package details & intents")
+                appendLine("  apps open <pkg|name> [--json]     Launch app (e.g. gmail, maps, youtube)")
+                appendLine("  apps search <name> [--json]       Search installed apps by name/pkg")
+                appendLine("  apps intent <pkg> <share|view|send> [extras]  Dispatch typed app intent")
+                appendLine("  apps guide <pkg|name> [--refresh] Show/cache voice playbook per app")
+                appendLine("  screen read|tap|type|scroll|back|home [--json]  Control UI screen")
+                appendLine("  notifications list|open <id> [--json]           Read/open notifications")
+                appendLine("  doctor [--json]                   Check permissions for Full Voice Mode")
+                appendLine("  shortcut list|run <trigger>|confirm|templates   Run chained voice macros")
+                appendLine("  headtrack status|start|stop|calibrate|reset     Control Head & Gaze cursor")
                 appendLine("  status               Show local neural & cloud sync telemetry")
                 appendLine("  health check         Execute multi-point Sarah-Neural diagnostic health check")
                 appendLine("  tensors [slice]      View internal state tensors (ReLU, Softmax, Hebbian, Room)")
@@ -1698,8 +2038,224 @@ class SarahCognitiveOrchestrator(
                 }
             }
 
+            "shortcut", "shortcuts", "macro", "macros" -> {
+                shortcutSyncManager.ensureSeeded(userId)
+                val sub = parts.getOrNull(1)?.lowercase(Locale.US) ?: "list"
+                when (sub) {
+                    "list", "ls" -> {
+                        val all = shortcutSyncManager.getShortcutsSnapshot(userId)
+                        if (all.isEmpty()) {
+                            "No command shortcuts saved yet." to 0
+                        } else {
+                            all.joinToString("\n") { sc ->
+                                val stateTag = if (sc.isEnabled) "ON " else "OFF"
+                                "[$stateTag] ${sc.name} (trigger=\"${sc.triggerPhrase}\", ${sc.steps.size} steps, runs=${sc.runCount})"
+                            } to 0
+                        }
+                    }
+                    "templates" -> {
+                        com.example.shortcuts.CommandShortcut.starterTemplates(userId)
+                            .joinToString("\n") { t ->
+                                "• ${t.name} — say \"${t.triggerPhrase}\" (${t.steps.size} steps)"
+                            } to 0
+                    }
+                    "confirm", "approve", "resume" -> {
+                        val resumed = shortcutEngine.approveAndResumePending(userId, createShortcutExecutionEnvironment())
+                        if (resumed == null) {
+                            "No paused shortcut awaiting confirmation." to 1
+                        } else {
+                            val code = when (resumed.status) {
+                                com.example.shortcuts.ShortcutExecutionStatus.COMPLETED -> 0
+                                com.example.shortcuts.ShortcutExecutionStatus.BLOCKED -> 2
+                                com.example.shortcuts.ShortcutExecutionStatus.PAUSED_CONFIRMATION -> 3
+                                else -> 1
+                            }
+                            com.example.shortcuts.CommandShortcutEngine.formatExecutionMarkdown(resumed) to code
+                        }
+                    }
+                    "cancel", "stop" -> {
+                        val cancelled = shortcutEngine.cancelPendingShortcut(userId, createShortcutExecutionEnvironment())
+                        if (cancelled == null) {
+                            "No paused shortcut to cancel." to 1
+                        } else {
+                            cancelled.summaryMessage to 0
+                        }
+                    }
+                    "run", "exec", "trigger" -> {
+                        val target = parts.drop(2).joinToString(" ").trim()
+                        if (target.isBlank()) {
+                            "Usage: shortcut run <trigger|name|id>" to 1
+                        } else {
+                            val found = shortcutEngine.findByQuery(userId, target)
+                            if (found == null) {
+                                "No command shortcut matched '$target'. Run `shortcut list`." to 1
+                            } else {
+                                val res = shortcutEngine.executeShortcut(
+                                    userId = userId,
+                                    shortcut = found,
+                                    env = createShortcutExecutionEnvironment(),
+                                    viaVoice = false
+                                )
+                                val code = when (res.status) {
+                                    com.example.shortcuts.ShortcutExecutionStatus.COMPLETED -> 0
+                                    com.example.shortcuts.ShortcutExecutionStatus.BLOCKED -> 2
+                                    com.example.shortcuts.ShortcutExecutionStatus.PAUSED_CONFIRMATION -> 3
+                                    else -> 1
+                                }
+                                com.example.shortcuts.CommandShortcutEngine.formatExecutionMarkdown(res) to code
+                            }
+                        }
+                    }
+                    else -> {
+                        val fallbackFound = shortcutEngine.findByQuery(userId, argStr)
+                        if (fallbackFound != null) {
+                            val res = shortcutEngine.executeShortcut(
+                                userId = userId,
+                                shortcut = fallbackFound,
+                                env = createShortcutExecutionEnvironment(),
+                                viaVoice = false
+                            )
+                            val code = when (res.status) {
+                                com.example.shortcuts.ShortcutExecutionStatus.COMPLETED -> 0
+                                com.example.shortcuts.ShortcutExecutionStatus.BLOCKED -> 2
+                                com.example.shortcuts.ShortcutExecutionStatus.PAUSED_CONFIRMATION -> 3
+                                else -> 1
+                            }
+                            com.example.shortcuts.CommandShortcutEngine.formatExecutionMarkdown(res) to code
+                        } else {
+                            "Usage: shortcut list | shortcut templates | shortcut run <trigger|name> | shortcut confirm | shortcut cancel" to 1
+                        }
+                    }
+                }
+            }
+
+            "headtrack", "headtracking", "gaze" -> {
+                val sub = parts.getOrNull(1)?.lowercase(Locale.US) ?: "status"
+                when (sub) {
+                    "status", "info" -> {
+                        val st = headGazeController.state.value
+                        buildString {
+                            appendLine("Head & Gaze Control: ${st.status.label} (enabled=${st.config.enabled})")
+                            appendLine("  Backend      : ${st.detectorBackend}")
+                            appendLine("  Permissions  : camera=${st.cameraPermissionGranted} | accessibility=${st.accessibilityServiceEnabled}")
+                            appendLine("  Cursor /Pose : (${"%.2f".format(Locale.US, st.normalizedCursorX)}, ${"%.2f".format(Locale.US, st.normalizedCursorY)}) yaw=${"%.1f".format(Locale.US, st.smoothedYawDeg)}° pitch=${"%.1f".format(Locale.US, st.smoothedPitchDeg)}°")
+                            appendLine("  Calibration  : yaw0=${"%.1f".format(Locale.US, st.config.calibratedCenterYawDeg)}° pitch0=${"%.1f".format(Locale.US, st.config.calibratedCenterPitchDeg)}°")
+                            append("  Dwell / Speed: ${st.config.dwellTimeMs}ms | sens=(${"%.2f".format(Locale.US, st.config.sensitivityX)}x, ${"%.2f".format(Locale.US, st.config.sensitivityY)}x) | triggers=${st.triggersFired}")
+                        } to 0
+                    }
+                    "start", "on", "enable" -> {
+                        headGazeController.setEnabled(true)
+                        "Head & Gaze Navigation enabled (dwell=${headGazeController.state.value.config.dwellTimeMs}ms)." to 0
+                    }
+                    "stop", "off", "disable" -> {
+                        headGazeController.setEnabled(false)
+                        "Head & Gaze Navigation paused (standby)." to 0
+                    }
+                    "calibrate", "cal", "center" -> {
+                        headGazeController.startCalibration(enableAfterCalibration = true)
+                        "Calibrating neutral center pose (look straight at center for ~1s)..." to 0
+                    }
+                    "reset", "zero" -> {
+                        headGazeController.resetCalibration()
+                        "Head & Gaze center calibration reset to 0°." to 0
+                    }
+                    "resume" -> {
+                        headGazeController.resumeFromPause()
+                        "Resumed Head & Gaze Navigation." to 0
+                    }
+                    "dwell" -> {
+                        val ms = parts.getOrNull(2)?.toLongOrNull()
+                        if (ms == null) {
+                            "Usage: headtrack dwell <450..2200>" to 1
+                        } else {
+                            val nextCfg = headGazeController.state.value.config.copy(dwellTimeMs = ms).clamped()
+                            headGazeController.applyConfig(nextCfg, notifyPersistence = true)
+                            "Set Head-Tracking dwell click hold to ${nextCfg.dwellTimeMs}ms." to 0
+                        }
+                    }
+                    "sensitivity", "sens", "speed" -> {
+                        val s = parts.getOrNull(2)?.toFloatOrNull()
+                        if (s == null) {
+                            "Usage: headtrack sensitivity <0.5..3.0>" to 1
+                        } else {
+                            val nextCfg = headGazeController.state.value.config.copy(sensitivityX = s, sensitivityY = s).clamped()
+                            headGazeController.applyConfig(nextCfg, notifyPersistence = true)
+                            "Set Head-Tracking speed to ${"%.2f".format(Locale.US, nextCfg.sensitivityX)}x." to 0
+                        }
+                    }
+                    else -> "Usage: headtrack status | start | stop | calibrate | reset | dwell <ms> | sensitivity <0.5..3.0>" to 1
+                }
+            }
+
+            "confirm", "approve" -> {
+                val pendingCmd = pendingTerminalAppsCliCommand
+                if (pendingCmd.isNullOrBlank()) {
+                    "No pending Apps CLI action awaiting confirmation." to 1
+                } else {
+                    pendingTerminalAppsCliCommand = null
+                    val parsed = com.example.appscli.AppsCliParser.parse(pendingCmd)
+                    val asJson = (parsed as? com.example.appscli.AppsCliParser.ParseResult.Success)?.command?.asJson
+                        ?: pendingCmd.contains("--json")
+                    val outcome = appsCliEngine.execute(pendingCmd, fromAiTool = false)
+                    outcome.launchIntent?.let { dispatchAppsCliLaunchIntent(it, outcome.humanText, outcome.chooserTitle) }
+                    sceneDirector.clearConfirmation()
+                    auditPipelineOverride = "APPS_CLI"
+                    auditActionOverride = outcome.auditActionName
+                    v2ActionLog.record(
+                        lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                        action = outcome.auditActionName,
+                        tier = com.example.ai.v2.ToolPermissionTier.TIER_B_CONFIRM,
+                        outcome = if (outcome.exitCode == 0) "CONFIRMED" else "ERROR_${outcome.exitCode}"
+                    )
+                    outcome.renderOutput(asJson) to outcome.exitCode
+                }
+            }
+
             else -> {
-                if (sandboxedTerminal.isLocalSystemCommand(cmd)) {
+                if (com.example.appscli.AppsCliCommandRegistry.isAppsCliCommand(cmd)) {
+                    val parsed = com.example.appscli.AppsCliParser.parse(cmd)
+                    val asJson = (parsed as? com.example.appscli.AppsCliParser.ParseResult.Success)?.command?.asJson
+                        ?: (parsed as? com.example.appscli.AppsCliParser.ParseResult.Error)?.asJson
+                        ?: cmd.split(Regex("\\s+")).any { it == "--json" || it == "-j" }
+                    val outcome = appsCliEngine.execute(cmd, fromAiTool = false)
+                    auditPipelineOverride = "APPS_CLI"
+                    auditActionOverride = outcome.auditActionName
+                    if (outcome.requiresConfirmation) {
+                        pendingTerminalAppsCliCommand = outcome.pendingConfirmationCommand
+                        outcome.pendingConfirmationCommand?.let { confirmCmd ->
+                            buildConfirmToolCallForAppsCli(confirmCmd)?.let { vCall ->
+                                sceneDirector.showConfirmation(
+                                    com.example.ai.v2.PendingToolConfirmation(
+                                        call = vCall,
+                                        humanSummary = outcome.confirmationSummary ?: "Confirm Apps CLI action",
+                                        riskNote = outcome.confirmationRiskNote ?: "Sensitive action requires confirmation."
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        pendingTerminalAppsCliCommand = null
+                        outcome.launchIntent?.let {
+                            dispatchAppsCliLaunchIntent(it, outcome.humanText, outcome.chooserTitle)
+                        }
+                    }
+                    v2ActionLog.record(
+                        lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                        action = outcome.auditActionName,
+                        tier = if (outcome.requiresConfirmation) {
+                            com.example.ai.v2.ToolPermissionTier.TIER_B_CONFIRM
+                        } else {
+                            com.example.ai.v2.ToolPermissionTier.TIER_A_AUTO
+                        },
+                        outcome = when {
+                            outcome.blockedSecureScreen -> "BLOCKED_SECURE"
+                            outcome.requiresConfirmation -> "AWAITING_CONFIRM"
+                            outcome.exitCode == 0 -> "EXECUTED"
+                            else -> "ERROR_${outcome.exitCode}"
+                        }
+                    )
+                    outcome.renderOutput(asJson) to outcome.exitCode
+                } else if (sandboxedTerminal.isLocalSystemCommand(cmd)) {
                     val block = sandboxedTerminal.execute(cmd)
                     block.output to block.exitCode
                 } else {
@@ -1717,10 +2273,14 @@ class SarahCognitiveOrchestrator(
         val duration = (System.currentTimeMillis() - start).coerceAtLeast(1L)
         recordAudit(
             userId = userId,
-            action = "TERMINAL_${verb.uppercase(Locale.US).take(24)}",
-            pipeline = "TERMINAL",
+            action = auditActionOverride ?: "TERMINAL_${verb.uppercase(Locale.US).take(24)}",
+            pipeline = auditPipelineOverride ?: "TERMINAL",
             detail = "cmd='$cmd' exit=${result.second}",
-            status = if (result.second == 0) "SUCCESS" else if (result.second == 2) "DENIED" else "WARNING",
+            status = when (result.second) {
+                0 -> "SUCCESS"
+                2 -> "DENIED"
+                else -> "WARNING"
+            },
             latencyMs = duration
         )
         return result

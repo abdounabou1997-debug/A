@@ -143,8 +143,8 @@ class SarahV2MigrationTest {
     }
 
     @Test
-    fun sarahToolRegistry_validates20Tools_blocksTierC_andNeutralizesUntrustedInjection() {
-        assertEquals(20, SarahToolRegistry.registeredTools.size)
+    fun sarahToolRegistry_validates25Tools_blocksTierC_andNeutralizesUntrustedInjection() {
+        assertEquals(25, SarahToolRegistry.registeredTools.size)
 
         val validAlarm = SarahToolRegistry.validateJsonCall(
             """{"tool":"set_alarm","args":{"time":"06:30","label":"Gym"}}"""
@@ -152,6 +152,16 @@ class SarahV2MigrationTest {
         assertTrue(validAlarm is ToolValidationResult.Valid)
         val alarmCall = (validAlarm as ToolValidationResult.Valid).call
         assertEquals(ToolPermissionTier.TIER_B_CONFIRM, alarmCall.tool.tier)
+
+        val validAppsDiscover = SarahToolRegistry.validateJsonCall(
+            """{"tool":"apps_discover","args":{"subcommand":"guide","target":"gmail"}}"""
+        )
+        assertTrue(validAppsDiscover is ToolValidationResult.Valid)
+
+        val validScreenInteract = SarahToolRegistry.validateJsonCall(
+            """{"tool":"screen_interact","args":{"action":"tap","target":"Compose"}}"""
+        )
+        assertTrue(validScreenInteract is ToolValidationResult.Valid)
 
         val blockedTierC = SarahToolRegistry.validateJsonCall(
             """{"tool":"accessibility_control","args":{"action":"tap"}}"""

@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NeuralActivationStateEntity::class,
         HebbianMemoryNodeEntity::class,
         EntangleEntity::class,
-        ControllerProfileEntity::class
+        ControllerProfileEntity::class,
+        CommandShortcutEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SarahDatabase : RoomDatabase() {
@@ -33,6 +34,7 @@ abstract class SarahDatabase : RoomDatabase() {
     abstract fun neuralStateDao(): NeuralStateDao
     abstract fun entangleDao(): EntangleDao
     abstract fun controllerProfileDao(): ControllerProfileDao
+    abstract fun commandShortcutDao(): CommandShortcutDao
 
     companion object {
         @Volatile
@@ -171,6 +173,31 @@ abstract class SarahDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `command_shortcuts` (
+                        `id` TEXT NOT NULL,
+                        `userId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `triggerPhrase` TEXT NOT NULL,
+                        `aliasesCsv` TEXT NOT NULL DEFAULT '',
+                        `category` TEXT NOT NULL DEFAULT 'ASSISTIVE_VOICE',
+                        `description` TEXT NOT NULL DEFAULT '',
+                        `stepsJson` TEXT NOT NULL DEFAULT '[]',
+                        `isEnabled` INTEGER NOT NULL DEFAULT 1,
+                        `runCount` INTEGER NOT NULL DEFAULT 0,
+                        `lastRunAtMs` INTEGER NOT NULL DEFAULT 0,
+                        `syncedToCloud` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAtMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SarahDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -178,7 +205,13 @@ abstract class SarahDatabase : RoomDatabase() {
                     SarahDatabase::class.java,
                     "sarah_offline_brain.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

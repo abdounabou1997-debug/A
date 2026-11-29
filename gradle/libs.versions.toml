@@ -44,6 +44,7 @@ workRuntimeKtx = "2.10.0"
 kotlinxSerializationJson = "1.8.0"
 mlkitObjectDetection = "17.0.2"
 mlkitImageLabeling = "17.0.9"
+mlkitFaceDetection = "16.1.7"
 webkit = "1.12.1"
 
 
@@ -103,6 +104,7 @@ androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx"
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
 mlkit-objectdetection = { group = "com.google.mlkit", name = "object-detection", version.ref = "mlkitObjectDetection" }
 mlkit-imagelabeling = { group = "com.google.mlkit", name = "image-labeling", version.ref = "mlkitImageLabeling" }
+mlkit-facedetection = { group = "com.google.mlkit", name = "face-detection", version.ref = "mlkitFaceDetection" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
 
 

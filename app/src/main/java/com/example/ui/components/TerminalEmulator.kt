@@ -364,6 +364,11 @@ fun TerminalEmulator(
         ) {
             listOf(
                 "help",
+                "doctor",
+                "apps list",
+                "screen read",
+                "notifications list",
+                "apps guide gmail",
                 "status",
                 "health check",
                 "tensors",

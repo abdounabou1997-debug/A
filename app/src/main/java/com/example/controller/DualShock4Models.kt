@@ -308,5 +308,7 @@ data class DualShock4StateSnapshot(
     val bluetoothPermissionGranted: Boolean = false,
     val lastDispatchedAction: String = "Ready",
     val activeButtons: Set<DualShock4Button> = emptySet(),
-    val deviceSpecs: ControllerDeviceSpecs = ControllerDeviceSpecs()
+    val deviceSpecs: ControllerDeviceSpecs = ControllerDeviceSpecs(),
+    val headTrackingActive: Boolean = false,
+    val dwellProgress: Float = 0f
 )

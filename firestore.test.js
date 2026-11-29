@@ -521,3 +521,94 @@ test("Controller profiles enforce owner isolation, sensitivity bounds, and enum 
       })
   );
 });
+
+test("Command shortcuts enforce owner isolation, schema bounds, and ghost field rejection", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const shortcutRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("command_shortcuts")
+    .doc("shortcut_morning");
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("command_shortcuts").get()
+  );
+
+  await assertSucceeds(
+    shortcutRef.set({
+      userId: ALICE_UID,
+      name: "Morning Hands-Free Briefing",
+      triggerPhrase: "morning briefing",
+      aliasesCsv: "start my day,daily brief",
+      category: "ASSISTIVE_VOICE",
+      description: "Checks notifications, opens Gmail, and reads the screen aloud.",
+      stepsJson: "[{\"id\":\"s1\",\"kind\":\"APPS_CLI\",\"command\":\"notifications list\",\"label\":\"Check Notifications\",\"stopOnError\":false,\"enabled\":true}]",
+      enabled: true,
+      runCount: 0,
+      lastRunAtMs: 0,
+      deviceId: "pixel_device",
+      clientUpdatedAtMs: 1700000000500,
+      createdAt: pastTimestamp(),
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("command_shortcuts").get()
+  );
+
+  await assertSucceeds(
+    shortcutRef.update({
+      runCount: 1,
+      lastRunAtMs: 1700000000900,
+      updatedAt: pastTimestamp(),
+    })
+  );
+
+  // Cross-user read & write rejected
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("command_shortcuts")
+      .doc("shortcut_morning")
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("command_shortcuts")
+      .doc("shortcut_morning")
+      .update({ enabled: false, updatedAt: pastTimestamp() })
+  );
+
+  // Invalid category & ghost field rejected
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("command_shortcuts")
+      .doc("shortcut_bad")
+      .set({
+        userId: ALICE_UID,
+        name: "Invalid",
+        triggerPhrase: "invalid",
+        aliasesCsv: "",
+        category: "INVALID_CATEGORY",
+        description: "",
+        stepsJson: "[]",
+        enabled: true,
+        runCount: 0,
+        lastRunAtMs: 0,
+        deviceId: "dev1",
+        clientUpdatedAtMs: 1000,
+        isAdmin: true,
+        createdAt: pastTimestamp(),
+        updatedAt: pastTimestamp(),
+      })
+  );
+});

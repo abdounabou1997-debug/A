@@ -55,6 +55,7 @@ class VoiceToTextCommandModule(
     private val neuralEngine: SarahNeuralEngine,
     private val scope: CoroutineScope,
     private val onDispatchCommand: (String) -> Unit = {},
+    private val shortcutTriggerResolver: ((String) -> String?)? = null,
     recognizerFactory: (Context) -> SpeechRecognizerClient = { ctx ->
         AndroidSpeechRecognizerClient(ctx)
     }
@@ -157,7 +158,12 @@ class VoiceToTextCommandModule(
     }
 
     private fun handleRecognizedUtterance(utterance: VoiceUtteranceResult): VoiceCommandResolution {
-        val (resolvedCmd, category) = resolveSpokenCommand(utterance.transcript)
+        val shortcutMatch = shortcutTriggerResolver?.invoke(utterance.transcript)
+        val (resolvedCmd, category) = if (!shortcutMatch.isNullOrBlank()) {
+            shortcutMatch to VoiceCommandCategory.ENGINE_CONTROL
+        } else {
+            resolveSpokenCommand(utterance.transcript)
+        }
         val shouldDispatch = _state.value.autoExecute
         val resolution = VoiceCommandResolution(
             rawTranscript = utterance.transcript,

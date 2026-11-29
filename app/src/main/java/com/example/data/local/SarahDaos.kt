@@ -216,4 +216,34 @@ interface ControllerProfileDao {
     suspend fun deleteProfile(userId: String, profileId: String)
 }
 
+@Dao
+interface CommandShortcutDao {
+    @Query("SELECT * FROM command_shortcuts WHERE userId = :userId ORDER BY isEnabled DESC, runCount DESC, updatedAtMs DESC")
+    fun observeShortcuts(userId: String): Flow<List<CommandShortcutEntity>>
+
+    @Query("SELECT * FROM command_shortcuts WHERE userId = :userId ORDER BY isEnabled DESC, runCount DESC, updatedAtMs DESC")
+    suspend fun getShortcutsSnapshot(userId: String): List<CommandShortcutEntity>
+
+    @Query("SELECT * FROM command_shortcuts WHERE userId = :userId AND syncedToCloud = 0")
+    suspend fun getUnsyncedShortcuts(userId: String): List<CommandShortcutEntity>
+
+    @Query("SELECT * FROM command_shortcuts WHERE userId = :userId AND id = :shortcutId LIMIT 1")
+    suspend fun getShortcutById(userId: String, shortcutId: String): CommandShortcutEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertShortcut(shortcut: CommandShortcutEntity)
+
+    @Query("UPDATE command_shortcuts SET runCount = runCount + 1, lastRunAtMs = :runAtMs, updatedAtMs = :runAtMs, syncedToCloud = 0 WHERE userId = :userId AND id = :shortcutId")
+    suspend fun incrementRunStats(userId: String, shortcutId: String, runAtMs: Long)
+
+    @Query("UPDATE command_shortcuts SET isEnabled = :enabled, updatedAtMs = :updatedAtMs, syncedToCloud = 0 WHERE userId = :userId AND id = :shortcutId")
+    suspend fun setShortcutEnabled(userId: String, shortcutId: String, enabled: Boolean, updatedAtMs: Long)
+
+    @Query("UPDATE command_shortcuts SET syncedToCloud = 1 WHERE id = :shortcutId")
+    suspend fun markShortcutSynced(shortcutId: String)
+
+    @Query("DELETE FROM command_shortcuts WHERE userId = :userId AND id = :shortcutId")
+    suspend fun deleteShortcut(userId: String, shortcutId: String)
+}
+
 

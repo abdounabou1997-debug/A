@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.os.Build
@@ -14,6 +15,10 @@ import com.example.MainActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -41,7 +46,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.SportsEsports
@@ -96,6 +103,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.computeNeuralPulseState
 import com.example.ui.components.warmAmbientBackground
 import com.example.ui.screens.AdminOpsScreen
+import com.example.ui.screens.HeadTrackingScreen
 import com.example.ui.screens.MemorySkillsScreen
 import com.example.ui.screens.SarahHubScreen
 import com.example.ui.screens.TerminalScreen
@@ -126,6 +134,8 @@ enum class SarahSkillOverlay(
     WORKSPACE("workspace_hub", "Workspace", "GitHub, Web Research & Local Files", Icons.Rounded.Hub),
     TERMINAL("terminal_console", "Neural Terminal", "Interactive Console & Voice Commands", Icons.Rounded.Terminal),
     CONTROLLER("ds4_control", "DualShock 4", "Predictive Cursor, Mapping & Sync", Icons.Rounded.SportsEsports),
+    HEAD_TRACKING("head_tracking", "Head & Gaze Control", "Hands-Free Camera Navigation", Icons.Rounded.AccessibilityNew),
+    SHORTCUTS("command_shortcuts", "Command Shortcuts", "Voice-Triggered Multi-Step Chains", Icons.Rounded.Bolt),
     ADMIN_OPS("admin_ops", "Admin Console", "Owner Only • ${AdminAccessPolicy.OWNER_NAME}", Icons.Rounded.AdminPanelSettings)
 }
 
@@ -262,6 +272,9 @@ private fun MainSarahWorkspace(
     val controllerState by viewModel.controllerState.collectAsStateWithLifecycle()
     val activeControllerProfile by viewModel.activeControllerProfile.collectAsStateWithLifecycle()
     val controllerProfiles by viewModel.controllerProfiles.collectAsStateWithLifecycle()
+    val commandShortcuts by viewModel.commandShortcuts.collectAsStateWithLifecycle()
+    val shortcutExecutionState by viewModel.shortcutExecutionState.collectAsStateWithLifecycle()
+    val headTrackingState by viewModel.headTrackingState.collectAsStateWithLifecycle()
     val kgBackupState by viewModel.kgBackupState.collectAsStateWithLifecycle()
     val syncSummary by viewModel.syncSummary.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
@@ -284,6 +297,8 @@ private fun MainSarahWorkspace(
     val isRunningBench by viewModel.isRunningBench.collectAsStateWithLifecycle()
     val predictiveSuggestions by viewModel.predictiveSuggestions.collectAsStateWithLifecycle()
     val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
+    val appsDoctorReport by viewModel.appsDoctorReport.collectAsStateWithLifecycle()
+    val appsCliLastOutput by viewModel.appsCliLastOutput.collectAsStateWithLifecycle()
 
     LaunchedEffect(hebbianNodes.size) {
         viewModel.refreshQuantumDiagnostics()
@@ -300,12 +315,70 @@ private fun MainSarahWorkspace(
     var noirConfirmTriggerCount by remember { mutableIntStateOf(0) }
     var livePromptSignal by remember { mutableStateOf("") }
     var pendingCloudTurn by remember { mutableStateOf<PendingCloudChatTurn?>(null) }
+    var isCameraModalOpen by remember { mutableStateOf(false) }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var pendingHeadTrackCalibrateAfterPerm by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         viewModel.refreshControllerHardware()
+    }
+
+    val appsCliMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshAppsDoctor()
+    }
+
+    val headTrackCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        val a11y = controllerState.accessibilityEnabled ||
+            com.example.controller.SarahControllerAccessibilityService.isServiceActive
+        viewModel.refreshHeadTrackingReadiness(granted, a11y)
+        if (granted) {
+            if (pendingHeadTrackCalibrateAfterPerm) {
+                viewModel.startHeadTrackingCalibration()
+            } else {
+                viewModel.toggleHeadTracking(true)
+            }
+        } else {
+            viewModel.toggleHeadTracking(false)
+        }
+        pendingHeadTrackCalibrateAfterPerm = false
+    }
+
+    LaunchedEffect(activeOverlay, isCameraModalOpen, headTrackingState.config.enabled) {
+        hasCameraPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        val a11y = controllerState.accessibilityEnabled ||
+            com.example.controller.SarahControllerAccessibilityService.isServiceActive
+        viewModel.refreshHeadTrackingReadiness(hasCameraPermission, a11y)
+    }
+
+    val stageCameraActive = sceneDirectorState.isStageVisible &&
+        sceneDirectorState.current.scene == com.example.ai.v2.SceneType.CAMERA
+    val headTrackingNeedsBackgroundCamera = (headTrackingState.config.enabled ||
+        headTrackingState.status == com.example.headtracking.HeadTrackingStatus.CALIBRATING) &&
+        hasCameraPermission &&
+        activeOverlay != SarahSkillOverlay.HEAD_TRACKING &&
+        !isCameraModalOpen &&
+        !stageCameraActive
+
+    if (headTrackingNeedsBackgroundCamera) {
+        HeadTrackingBackgroundCameraHost(
+            cameraVisionPipeline = viewModel.cameraVisionPipeline
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -726,6 +799,48 @@ private fun MainSarahWorkspace(
                                             onDone?.invoke(reply)
                                             activeOverlay = SarahSkillOverlay.CONTROLLER
                                         }
+                                        is SarahConversationalAction.OpenHeadTracking -> {
+                                            val a11y = controllerState.accessibilityEnabled ||
+                                                com.example.controller.SarahControllerAccessibilityService.isServiceActive
+                                            viewModel.refreshHeadTrackingReadiness(hasCameraPermission, a11y)
+                                            val reply = "Opening Head-Tracking & Gaze Control so you can steer and click hands-free."
+                                            viewModel.recordConversationalExchange(text, reply, listOf("Head & Gaze", "Accessibility"))
+                                            onDone?.invoke(reply)
+                                            activeOverlay = SarahSkillOverlay.HEAD_TRACKING
+                                        }
+                                        is SarahConversationalAction.SetHeadTracking -> {
+                                            if (action.enabled) {
+                                                if (hasCameraPermission) {
+                                                    if (action.calibrate) {
+                                                        viewModel.startHeadTrackingCalibration()
+                                                    } else {
+                                                        viewModel.toggleHeadTracking(true)
+                                                    }
+                                                } else {
+                                                    pendingHeadTrackCalibrateAfterPerm = action.calibrate
+                                                    headTrackCameraLauncher.launch(Manifest.permission.CAMERA)
+                                                }
+                                                val reply = if (action.calibrate) {
+                                                    "Head-Tracking calibration started — look straight at screen center for 1 second."
+                                                } else {
+                                                    "Head & Gaze Navigation is active. Tilt your head to move the cursor and hold steady or blink to click."
+                                                }
+                                                viewModel.recordConversationalExchange(text, reply, listOf("Head & Gaze ON"))
+                                                onDone?.invoke(reply)
+                                                activeOverlay = SarahSkillOverlay.HEAD_TRACKING
+                                            } else {
+                                                viewModel.toggleHeadTracking(false)
+                                                val reply = "Head & Gaze Navigation paused."
+                                                viewModel.recordConversationalExchange(text, reply, listOf("Head & Gaze OFF"))
+                                                onDone?.invoke(reply)
+                                            }
+                                        }
+                                        is SarahConversationalAction.OpenShortcuts -> {
+                                            val reply = "Opening Command Shortcuts so you can chain actions to voice triggers."
+                                            viewModel.recordConversationalExchange(text, reply, listOf("Command Shortcuts", "Voice Macros"))
+                                            onDone?.invoke(reply)
+                                            activeOverlay = SarahSkillOverlay.SHORTCUTS
+                                        }
                                         is SarahConversationalAction.OpenFilePicker -> {
                                             val reply = "Pick any file from your device and I'll read and prepare it for you."
                                             viewModel.recordConversationalExchange(text, reply, listOf("File Studio"))
@@ -884,6 +999,26 @@ private fun MainSarahWorkspace(
                                     viewModel.refreshControllerHardware()
                                     activeOverlay = SarahSkillOverlay.CONTROLLER
                                 },
+                                onOpenShortcuts = {
+                                    activeOverlay = SarahSkillOverlay.SHORTCUTS
+                                },
+                                headTrackingState = headTrackingState,
+                                showInAppHeadCursor = headTrackingState.config.enabled &&
+                                    !(controllerState.accessibilityEnabled || com.example.controller.SarahControllerAccessibilityService.isServiceActive),
+                                onOpenHeadTracking = {
+                                    activeOverlay = SarahSkillOverlay.HEAD_TRACKING
+                                },
+                                onToggleHeadTrackingQuick = { enabled ->
+                                    if (enabled && !hasCameraPermission) {
+                                        pendingHeadTrackCalibrateAfterPerm = false
+                                        headTrackCameraLauncher.launch(Manifest.permission.CAMERA)
+                                    } else {
+                                        viewModel.toggleHeadTracking(enabled)
+                                    }
+                                },
+                                onCameraModalVisibilityChanged = { visible ->
+                                    isCameraModalOpen = visible
+                                },
                                 modifier = contentModifier
                             )
 
@@ -964,6 +1099,20 @@ private fun MainSarahWorkspace(
                                                     onConfirmAdultAge = viewModel::confirmAdultAgeAndSummonDarkMode,
                                                     onProbeTorProxy = viewModel::probeTorProxy,
                                                     onBrowseOnionUrl = viewModel::browseOnionSafely,
+                                                    appsDoctorReport = appsDoctorReport,
+                                                    appsCliLastOutput = appsCliLastOutput,
+                                                    auditLogs = auditLogs,
+                                                    onRunAppsCliCommand = viewModel::executeAppsCliFromWorkspace,
+                                                    onRefreshAppsDoctor = viewModel::refreshAppsDoctor,
+                                                    onOpenAccessibilitySettings = {
+                                                        com.example.controller.SarahControllerAccessibilityService.openAccessibilitySettings(appContext)
+                                                    },
+                                                    onOpenNotificationSettings = {
+                                                        com.example.appscli.LiveNotificationBridge.openNotificationListenerSettings(appContext)
+                                                    },
+                                                    onRequestVoicePermission = {
+                                                        appsCliMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    },
                                                     modifier = Modifier.fillMaxSize()
                                                 )
 
@@ -1019,6 +1168,49 @@ private fun MainSarahWorkspace(
                                                         activeOverlay = null
                                                         voiceTriggerCount += 1
                                                     },
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+
+                                                SarahSkillOverlay.HEAD_TRACKING -> HeadTrackingScreen(
+                                                    headTrackingState = headTrackingState,
+                                                    controllerState = controllerState,
+                                                    cameraVisionPipeline = viewModel.cameraVisionPipeline,
+                                                    atmosphere = animatedAtmosphere,
+                                                    onToggleEnabled = viewModel::toggleHeadTracking,
+                                                    onStartCalibration = viewModel::startHeadTrackingCalibration,
+                                                    onResetCalibration = viewModel::resetHeadTrackingCalibration,
+                                                    onResumeFromPause = viewModel::resumeHeadTracking,
+                                                    onUpdateConfig = viewModel::updateHeadTrackingConfig,
+                                                    onRefreshReadiness = viewModel::refreshHeadTrackingReadiness,
+                                                    onOpenAccessibilitySettings = {
+                                                        com.example.controller.SarahControllerAccessibilityService.openAccessibilitySettings(appContext)
+                                                    },
+                                                    onBack = { activeOverlay = null },
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+
+                                                SarahSkillOverlay.SHORTCUTS -> com.example.ui.screens.CommandShortcutScreen(
+                                                    userId = currentUserId,
+                                                    shortcuts = commandShortcuts,
+                                                    executionState = shortcutExecutionState,
+                                                    isLocalOnly = settings.localOnlyMode,
+                                                    isOnline = telemetry.isOnline,
+                                                    onRunShortcut = { shortcutId ->
+                                                        viewModel.runCommandShortcutById(shortcutId, viaVoice = false)
+                                                    },
+                                                    onRunVoiceTriggerPhrase = { phrase ->
+                                                        viewModel.runCommandShortcutByUtterance(phrase, viaVoice = true)
+                                                    },
+                                                    onApprovePausedShortcut = viewModel::approvePausedCommandShortcut,
+                                                    onCancelPausedShortcut = viewModel::cancelPausedCommandShortcut,
+                                                    onDismissExecutionMonitor = viewModel::dismissShortcutExecutionMonitor,
+                                                    onToggleShortcutEnabled = viewModel::toggleCommandShortcutEnabled,
+                                                    onSaveShortcut = viewModel::saveCommandShortcut,
+                                                    onDuplicateShortcut = viewModel::duplicateCommandShortcut,
+                                                    onDeleteShortcut = viewModel::deleteCommandShortcut,
+                                                    onAddStarterTemplate = viewModel::addStarterShortcutTemplate,
+                                                    onSyncCloud = viewModel::syncCommandShortcutsCloud,
+                                                    onBack = { activeOverlay = null },
                                                     modifier = Modifier.fillMaxSize()
                                                 )
 
@@ -1198,6 +1390,48 @@ private fun SkillOverlayTopBar(
             if (overlay == SarahSkillOverlay.ADMIN_OPS) {
                 StatusPill(label = "OWNER", color = CoralPrimary)
             }
+        }
+    }
+}
+
+/**
+ * Keeps front-camera head-pose analysis running seamlessly across Sarah workspaces whenever
+ * Head-Tracking is active and no dedicated visual camera UI is currently open.
+ */
+@Composable
+private fun HeadTrackingBackgroundCameraHost(
+    cameraVisionPipeline: com.example.ai.CameraVisionPipeline
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    DisposableEffect(lifecycleOwner, cameraVisionPipeline) {
+        var disposed = false
+        val future = runCatching { ProcessCameraProvider.getInstance(context) }.getOrNull()
+        future?.addListener({
+            if (disposed) return@addListener
+            runCatching {
+                val provider = future.get()
+                boundProvider = provider
+                val analysis = cameraVisionPipeline.createImageAnalysis(
+                    scope = scope,
+                    runFullVision = false
+                )
+                provider.unbindAll()
+                provider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.DEFAULT_FRONT_CAMERA,
+                    analysis
+                )
+            }
+        }, ContextCompat.getMainExecutor(context))
+
+        onDispose {
+            disposed = true
+            runCatching { boundProvider?.unbindAll() }
+            cameraVisionPipeline.resetSession()
         }
     }
 }

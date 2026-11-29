@@ -487,16 +487,27 @@ fun StageVoiceInputDock(
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
-                LinearProgressIndicator(
-                    progress = { normalizedRms },
-                    color = CoralPrimary,
-                    trackColor = atmosphere.border.copy(alpha = 0.35f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .testTag("stage_voice_level_bar")
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    VoiceWaveformOverlay(
+                        visible = true,
+                        voiceState = voiceState,
+                        atmosphere = atmosphere,
+                        embeddedInDialog = true,
+                        compact = true,
+                        canvasHeight = 32.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LinearProgressIndicator(
+                        progress = { normalizedRms },
+                        color = CoralPrimary,
+                        trackColor = atmosphere.border.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .testTag("stage_voice_level_bar")
+                    )
+                }
             }
 
             AnimatedVisibility(

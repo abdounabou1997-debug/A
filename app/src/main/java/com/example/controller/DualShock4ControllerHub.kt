@@ -819,7 +819,56 @@ class DualShock4ControllerHub(
         }
     }
 
-    private fun publishCursorSample(sample: PredictiveCursorSample) {
+    fun setHeadTrackingActive(active: Boolean, statusLabel: String? = null) {
+        _state.update { cur ->
+            cur.copy(
+                headTrackingActive = active,
+                dwellProgress = if (active) cur.dwellProgress else 0f,
+                lastDispatchedAction = statusLabel ?: cur.lastDispatchedAction
+            )
+        }
+    }
+
+    fun setDwellProgress(progress: Float) {
+        val clamped = progress.coerceIn(0f, 1f)
+        _state.update { cur ->
+            if (kotlin.math.abs(cur.dwellProgress - clamped) < 0.01f) cur
+            else cur.copy(dwellProgress = clamped)
+        }
+    }
+
+    fun driveHeadGazeDelta(
+        dx: Float,
+        dy: Float,
+        dtMs: Float,
+        dwellProgress: Float,
+        statusLabel: String? = null
+    ): PredictiveCursorSample {
+        val profile = _activeProfile.value
+        val specs = _state.value.deviceSpecs
+        val sample = cursorEngine.stepDeltaPixels(
+            dx = dx,
+            dy = dy,
+            dtMs = dtMs.coerceIn(4f, 45f),
+            profile = profile,
+            specs = specs
+        )
+        publishCursorSample(
+            sample = sample,
+            headTrackingActive = true,
+            dwellProgress = dwellProgress.coerceIn(0f, 1f),
+            actionLabel = statusLabel
+        )
+        emitTouchMoveIfDragging(sample)
+        return sample
+    }
+
+    private fun publishCursorSample(
+        sample: PredictiveCursorSample,
+        headTrackingActive: Boolean? = null,
+        dwellProgress: Float? = null,
+        actionLabel: String? = null
+    ) {
         _state.update {
             it.copy(
                 cursorX = sample.cursorX,
@@ -831,7 +880,10 @@ class DualShock4ControllerHub(
                 predictedLatencySavedMs = sample.latencySavedMs,
                 quantumCoherence = sample.quantumCoherence,
                 effectivePollingHz = sample.effectivePollingHz,
-                thermalGovernorActive = sample.thermalGovernorActive
+                thermalGovernorActive = sample.thermalGovernorActive,
+                headTrackingActive = headTrackingActive ?: it.headTrackingActive,
+                dwellProgress = dwellProgress ?: it.dwellProgress,
+                lastDispatchedAction = actionLabel ?: it.lastDispatchedAction
             )
         }
     }

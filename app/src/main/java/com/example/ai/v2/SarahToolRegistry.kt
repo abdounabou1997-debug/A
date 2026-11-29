@@ -58,7 +58,12 @@ object SarahToolRegistry {
         RegisteredTool("analyze_image", ToolPermissionTier.TIER_A_AUTO, listOf("source"), emptyList(), SceneType.CAMERA, "Analyze live CameraX frame or photo"),
         RegisteredTool("run_command", ToolPermissionTier.TIER_B_CONFIRM, listOf("command"), emptyList(), SceneType.TERMINAL, "Run allowlisted sandbox command"),
         RegisteredTool("show_scene", ToolPermissionTier.TIER_A_AUTO, listOf("scene"), listOf("params"), SceneType.ORB, "Switch interactive Stage scene"),
-        RegisteredTool("set_local_only", ToolPermissionTier.TIER_B_CONFIRM, listOf("enabled"), emptyList(), SceneType.SETTINGS_INLINE, "Toggle Local-Only NetworkGate")
+        RegisteredTool("set_local_only", ToolPermissionTier.TIER_B_CONFIRM, listOf("enabled"), emptyList(), SceneType.SETTINGS_INLINE, "Toggle Local-Only NetworkGate"),
+        RegisteredTool("apps_discover", ToolPermissionTier.TIER_A_AUTO, listOf("subcommand"), listOf("target", "query", "all", "refresh"), SceneType.TERMINAL, "Discover installed apps, usage guides, or run apps doctor"),
+        RegisteredTool("apps_control", ToolPermissionTier.TIER_B_CONFIRM, listOf("subcommand", "pkg"), listOf("action", "extras", "confirm"), SceneType.CONFIRM, "Launch an installed app or run typed view/share/send intent"),
+        RegisteredTool("screen_inspect", ToolPermissionTier.TIER_A_AUTO, emptyList(), listOf("format"), SceneType.TERMINAL, "Read current non-sensitive screen UI tree via Accessibility"),
+        RegisteredTool("screen_interact", ToolPermissionTier.TIER_B_CONFIRM, listOf("action"), listOf("target", "text", "direction", "confirm"), SceneType.CONFIRM, "Voice-assistive screen action (tap, type, scroll, back, home)"),
+        RegisteredTool("notifications_cli", ToolPermissionTier.TIER_A_AUTO, listOf("subcommand"), listOf("id", "confirm"), SceneType.TERMINAL, "List or open active notifications via NotificationListener")
     )
 
     private val byName: Map<String, RegisteredTool> = registeredTools.associateBy { it.name }
@@ -172,7 +177,9 @@ object SarahToolRegistry {
                       "\"write_file\"" | "\"memory_search\"" | "\"memory_correct\"" |
                       "\"web_search\"" | "\"web_fetch\"" | "\"github_issues\"" | "\"github_read\"" |
                       "\"search_files\"" | "\"analyze_image\"" | "\"run_command\"" |
-                      "\"show_scene\"" | "\"set_local_only\""
+                      "\"show_scene\"" | "\"set_local_only\"" |
+                      "\"apps_discover\"" | "\"apps_control\"" | "\"screen_inspect\"" |
+                      "\"screen_interact\"" | "\"notifications_cli\""
         object ::= "{" ws (pair ("," ws pair)*)? ws "}"
         pair ::= string ws ":" ws value
         value ::= string | number | "true" | "false"

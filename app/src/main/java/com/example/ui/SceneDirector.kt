@@ -17,6 +17,8 @@ enum class SceneType(val label: String) {
     TERMINAL("Neural Terminal"),
     CAMERA("CameraX Vision"),
     CONTROLLER("DualShock 4 Driver"),
+    HEAD_TRACKING("Head & Gaze Control"),
+    SHORTCUTS("Command Shortcuts"),
     ADMIN_OPS("Diagnostics & Admin Ops")
 }
 
@@ -130,6 +132,8 @@ class SceneDirector {
             SarahSkillOverlay.WORKSPACE -> SceneType.WORKSPACE
             SarahSkillOverlay.TERMINAL -> SceneType.TERMINAL
             SarahSkillOverlay.CONTROLLER -> SceneType.CONTROLLER
+            SarahSkillOverlay.HEAD_TRACKING -> SceneType.HEAD_TRACKING
+            SarahSkillOverlay.SHORTCUTS -> SceneType.SHORTCUTS
             SarahSkillOverlay.ADMIN_OPS -> SceneType.ADMIN_OPS
         }
 
@@ -138,6 +142,8 @@ class SceneDirector {
             SceneType.WORKSPACE -> SarahSkillOverlay.WORKSPACE
             SceneType.TERMINAL -> SarahSkillOverlay.TERMINAL
             SceneType.CONTROLLER -> SarahSkillOverlay.CONTROLLER
+            SceneType.HEAD_TRACKING -> SarahSkillOverlay.HEAD_TRACKING
+            SceneType.SHORTCUTS -> SarahSkillOverlay.SHORTCUTS
             SceneType.ADMIN_OPS -> SarahSkillOverlay.ADMIN_OPS
             SceneType.ORB, SceneType.RESULT_CARD, SceneType.CAMERA -> null
         }

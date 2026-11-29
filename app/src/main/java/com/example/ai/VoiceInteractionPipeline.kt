@@ -58,6 +58,9 @@ data class VoiceInteractionState(
     val isProcessing: Boolean = false,
     val isHandsFree: Boolean = false,
     val rmsDb: Float = 0f,
+    val normalizedAudioLevel: Float = 0f,
+    val peakAudioLevel: Float = 0f,
+    val audioLevelHistory: List<Float> = emptyList(),
     val partialTranscript: String = "",
     val finalTranscript: String = "",
     val utterancesProcessed: Long = 0L,
@@ -243,16 +246,21 @@ class VoiceInteractionPipeline(
         }
 
         override fun onRmsChanged(rmsdB: Float) {
-            _state.update { it.copy(rmsDb = rmsdB) }
+            recordMicRmsSample(rmsdB)
         }
 
-        override fun onBufferReceived(buffer: ByteArray?) = Unit
+        override fun onBufferReceived(buffer: ByteArray?) {
+            val pcmDb = computePcm16RmsDb(buffer) ?: return
+            recordMicRmsSample(pcmDb)
+        }
 
         override fun onEndOfSpeech() {
             _state.update {
                 it.copy(
                     isListening = false,
                     rmsDb = 0f,
+                    normalizedAudioLevel = 0f,
+                    peakAudioLevel = 0f,
                     statusMessage = "Finalizing speech recognition..."
                 )
             }
@@ -269,6 +277,9 @@ class VoiceInteractionPipeline(
                         isListening = false,
                         isProcessing = false,
                         rmsDb = 0f,
+                        normalizedAudioLevel = 0f,
+                        peakAudioLevel = 0f,
+                        audioLevelHistory = emptyList(),
                         lastErrorCode = error,
                         lastError = null,
                         statusMessage = "Hands-free listening active — speak anytime..."
@@ -285,6 +296,9 @@ class VoiceInteractionPipeline(
                     isListening = false,
                     isProcessing = false,
                     rmsDb = 0f,
+                    normalizedAudioLevel = 0f,
+                    peakAudioLevel = 0f,
+                    audioLevelHistory = emptyList(),
                     lastErrorCode = error,
                     lastError = message,
                     statusMessage = message
@@ -547,6 +561,8 @@ class VoiceInteractionPipeline(
             it.copy(
                 isListening = false,
                 rmsDb = 0f,
+                normalizedAudioLevel = 0f,
+                peakAudioLevel = 0f,
                 statusMessage = "Stopping microphone..."
             )
         }
@@ -564,6 +580,9 @@ class VoiceInteractionPipeline(
                 isProcessing = false,
                 isHandsFree = false,
                 rmsDb = 0f,
+                normalizedAudioLevel = 0f,
+                peakAudioLevel = 0f,
+                audioLevelHistory = emptyList(),
                 statusMessage = "Tap Speak to start voice recognition..."
             )
         }
@@ -656,6 +675,9 @@ class VoiceInteractionPipeline(
                 isListening = false,
                 isProcessing = false,
                 rmsDb = 0f,
+                normalizedAudioLevel = 0f,
+                peakAudioLevel = 0f,
+                audioLevelHistory = emptyList(),
                 partialTranscript = clean,
                 finalTranscript = clean,
                 utterancesProcessed = count,
@@ -685,8 +707,54 @@ class VoiceInteractionPipeline(
         else -> "Speech service code $errorCode — tap Speak to retry."
     }
 
+    fun updateMicrophoneLevel(rmsDb: Float) {
+        recordMicRmsSample(rmsDb)
+    }
+
+    private fun recordMicRmsSample(rmsDb: Float) {
+        if (!rmsDb.isFinite()) return
+        val normalized = normalizeAudioLevel(rmsDb)
+        _state.update { cur ->
+            val nextPeak = maxOf(normalized, cur.peakAudioLevel * 0.92f).coerceIn(0f, 1f)
+            val nextHistory = (cur.audioLevelHistory + normalized).takeLast(MAX_WAVEFORM_HISTORY)
+            cur.copy(
+                rmsDb = rmsDb,
+                normalizedAudioLevel = normalized,
+                peakAudioLevel = nextPeak,
+                audioLevelHistory = nextHistory
+            )
+        }
+    }
+
     companion object {
+        const val MAX_WAVEFORM_HISTORY = 32
         const val OFFLINE_SPEECH_PACK_MISSING_NOTICE =
             "Offline speech pack missing, voice may use Google's servers. Install the offline language pack or use text."
+
+        fun normalizeAudioLevel(rmsDb: Float): Float {
+            if (!rmsDb.isFinite()) return 0f
+            return if (rmsDb < -2.5f) {
+                // AudioRecord dBFS range (~ -60 dBFS silence to ~ -2.5 dBFS peak)
+                ((rmsDb + 60f) / 57.5f).coerceIn(0f, 1f)
+            } else {
+                // Android SpeechRecognizer RMS range (~ -2 dB quiet to +12 dB loud)
+                ((rmsDb + 2f) / 14f).coerceIn(0f, 1f)
+            }
+        }
+
+        internal fun computePcm16RmsDb(buffer: ByteArray?): Float? {
+            if (buffer == null || buffer.size < 2) return null
+            val sampleCount = buffer.size / 2
+            var sumSq = 0.0
+            for (i in 0 until sampleCount) {
+                val lo = buffer[i * 2].toInt() and 0xFF
+                val hi = buffer[i * 2 + 1].toInt()
+                val sample = (hi shl 8) or lo
+                val norm = sample / 32768.0
+                sumSq += norm * norm
+            }
+            val rms = kotlin.math.sqrt(sumSq / sampleCount).coerceAtLeast(1e-6)
+            return (20.0 * kotlin.math.log10(rms)).toFloat()
+        }
     }
 }

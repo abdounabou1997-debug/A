@@ -9,6 +9,7 @@ import com.example.ai.SarahModelInstaller
 import com.example.ai.SarahNeuralEngineV1
 import com.example.ai.SarahWeightStorage
 import com.example.data.cloud.CloudActivationStateDoc
+import com.example.data.cloud.CloudCommandShortcutDoc
 import com.example.data.cloud.CloudControllerProfileDoc
 import com.example.data.cloud.CloudEvolutionDoc
 import com.example.data.cloud.CloudHebbianNodeDoc
@@ -493,6 +494,7 @@ class DataSyncManagerTest {
         val activationStates = linkedMapOf<String, CloudActivationStateDoc>()
         val weightMatrices = linkedMapOf<String, CloudWeightMatrixDoc>()
         val controllerProfiles = linkedMapOf<String, CloudControllerProfileDoc>()
+        val commandShortcuts = linkedMapOf<String, CloudCommandShortcutDoc>()
 
         override suspend fun createMemory(
             memoryId: String,
@@ -641,6 +643,17 @@ class DataSyncManagerTest {
 
         override suspend fun deleteControllerProfile(profileId: String) {
             controllerProfiles.remove(profileId)
+        }
+
+        override suspend fun listCommandShortcutsOnce(limitCount: Long): List<CloudCommandShortcutDoc> =
+            commandShortcuts.values.toList()
+
+        override suspend fun upsertCommandShortcut(doc: CloudCommandShortcutDoc) {
+            commandShortcuts[doc.id] = doc
+        }
+
+        override suspend fun deleteCommandShortcut(shortcutId: String) {
+            commandShortcuts.remove(shortcutId)
         }
     }
 }

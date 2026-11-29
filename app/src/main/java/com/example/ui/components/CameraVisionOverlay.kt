@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cameraswitch
@@ -126,7 +127,12 @@ fun CameraVisionOverlayDialog(
     cameraVisionPipeline: CameraVisionPipeline?,
     onDismiss: () -> Unit,
     onImageCaptured: (Bitmap) -> Unit,
-    onAnalyzeWithSarah: ((LiveVisionFrameResult) -> Unit)? = null
+    onAnalyzeWithSarah: ((LiveVisionFrameResult) -> Unit)? = null,
+    headTrackingActive: Boolean = false,
+    headTrackingCursorX: Float = 0.5f,
+    headTrackingCursorY: Float = 0.5f,
+    headTrackingDwellProgress: Float = 0f,
+    onToggleHeadTracking: ((Boolean) -> Unit)? = null
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -148,6 +154,11 @@ fun CameraVisionOverlayDialog(
                 onClose = onDismiss,
                 onImageCaptured = onImageCaptured,
                 onAnalyzeWithSarah = onAnalyzeWithSarah,
+                headTrackingActive = headTrackingActive,
+                headTrackingCursorX = headTrackingCursorX,
+                headTrackingCursorY = headTrackingCursorY,
+                headTrackingDwellProgress = headTrackingDwellProgress,
+                onToggleHeadTracking = onToggleHeadTracking,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -171,7 +182,12 @@ fun CameraVisionOverlay(
     onImageCaptured: (Bitmap) -> Unit,
     modifier: Modifier = Modifier,
     onAnalyzeWithSarah: ((LiveVisionFrameResult) -> Unit)? = null,
-    onConsolidateScene: (() -> Unit)? = null
+    onConsolidateScene: (() -> Unit)? = null,
+    headTrackingActive: Boolean = false,
+    headTrackingCursorX: Float = 0.5f,
+    headTrackingCursorY: Float = 0.5f,
+    headTrackingDwellProgress: Float = 0f,
+    onToggleHeadTracking: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -182,7 +198,7 @@ fun CameraVisionOverlay(
     var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
-    var useFrontCamera by remember { mutableStateOf(false) }
+    var useFrontCamera by remember { mutableStateOf(headTrackingActive) }
     var torchEnabled by remember { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(false) }
     var isAnalysisPaused by remember { mutableStateOf(liveVisionState.isPaused) }
@@ -313,6 +329,43 @@ fun CameraVisionOverlay(
             hebbianPulsing = liveVisionState.latestResult?.hebbianUpdated == true,
             modifier = Modifier.fillMaxSize()
         )
+
+        if (headTrackingActive) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("camera_head_cursor_reticle")
+            ) {
+                val pt = Offset(
+                    x = headTrackingCursorX.coerceIn(0.03f, 0.97f) * size.width,
+                    y = headTrackingCursorY.coerceIn(0.03f, 0.97f) * size.height
+                )
+                drawCircle(
+                    color = EmeraldHealthy.copy(alpha = 0.25f),
+                    radius = 24.dp.toPx(),
+                    center = pt
+                )
+                drawCircle(
+                    color = CyanTertiary,
+                    radius = 12.dp.toPx(),
+                    center = pt,
+                    style = Stroke(width = 2.5.dp.toPx())
+                )
+                if (headTrackingDwellProgress > 0.02f) {
+                    val arcR = 20.dp.toPx()
+                    drawArc(
+                        color = EmeraldHealthy,
+                        startAngle = -90f,
+                        sweepAngle = 360f * headTrackingDwellProgress.coerceIn(0f, 1f),
+                        useCenter = false,
+                        topLeft = Offset(pt.x - arcR, pt.y - arcR),
+                        size = Size(arcR * 2f, arcR * 2f),
+                        style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                drawCircle(color = EmeraldHealthy, radius = 4.dp.toPx(), center = pt)
+            }
+        }
 
         // Subtle warm edge gradient vignettes for legible floating controls & HUD
         Box(
@@ -660,6 +713,32 @@ fun CameraVisionOverlay(
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (onToggleHeadTracking != null) {
+                        WarmActionChip(
+                            label = if (headTrackingActive) {
+                                "${stringResource(R.string.camera_head_cursor_cta)}: ON"
+                            } else {
+                                stringResource(R.string.camera_head_cursor_cta)
+                            },
+                            selected = headTrackingActive,
+                            accentColor = EmeraldHealthy,
+                            onClick = {
+                                val next = !headTrackingActive
+                                if (next) useFrontCamera = true
+                                onToggleHeadTracking(next)
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccessibilityNew,
+                                    contentDescription = null,
+                                    tint = EmeraldHealthy,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("camera_toggle_head_cursor_button")
                         )
                     }
                 }

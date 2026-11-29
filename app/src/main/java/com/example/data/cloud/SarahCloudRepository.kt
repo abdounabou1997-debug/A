@@ -809,6 +809,88 @@ class SarahCloudRepository(
         }
     }
 
+    fun observeCommandShortcuts(): Flow<List<CloudCommandShortcutDoc>> =
+        observeUserCollection("command_shortcuts", orderField = "updatedAt", limitCount = 60L) { docs ->
+            docs.mapNotNull {
+                it.toObject(CloudCommandShortcutDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        }
+
+    override suspend fun listCommandShortcutsOnce(limitCount: Long): List<CloudCommandShortcutDoc> {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
+        val uid = requireUserId()
+        val path = "users/$uid/command_shortcuts"
+        return try {
+            val snap = db.collection("users").document(uid).collection("command_shortcuts")
+                .limit(limitCount)
+                .get()
+                .await()
+            snap.documents.mapNotNull {
+                it.toObject(CloudCommandShortcutDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path, auth)
+            throw e
+        }
+    }
+
+    override suspend fun upsertCommandShortcut(doc: CloudCommandShortcutDoc) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
+        val uid = requireUserId()
+        val id = safeId(doc.id)
+        val docRef = db.collection("users").document(uid).collection("command_shortcuts").document(id)
+        val validCategory = doc.category.takeIf {
+            it in setOf("ASSISTIVE_VOICE", "GOOGLE_APPS", "SYSTEM_OPS", "PRODUCTIVITY")
+        } ?: "ASSISTIVE_VOICE"
+        val mutableFields = mapOf(
+            "name" to doc.name.take(80).ifBlank { "Voice Shortcut" },
+            "triggerPhrase" to doc.triggerPhrase.take(120).ifBlank { "run shortcut" },
+            "aliasesCsv" to doc.aliasesCsv.take(300),
+            "category" to validCategory,
+            "description" to doc.description.take(300),
+            "stepsJson" to doc.stepsJson.take(16000).ifBlank { "[]" },
+            "enabled" to doc.enabled,
+            "runCount" to doc.runCount.coerceAtLeast(0L),
+            "lastRunAtMs" to doc.lastRunAtMs.coerceAtLeast(0L),
+            "deviceId" to doc.deviceId.take(128).ifBlank { "android_local" },
+            "clientUpdatedAtMs" to doc.clientUpdatedAtMs.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        try {
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(mutableFields).await()
+            } else {
+                val payload = mutableFields + mapOf(
+                    "userId" to uid,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path, auth)
+            throw e
+        }
+    }
+
+    override suspend fun deleteCommandShortcut(shortcutId: String) {
+        networkGate.requireAllowed(NetworkFeature.FIRESTORE)
+        val uid = requireUserId()
+        val docRef = db.collection("users").document(uid).collection("command_shortcuts").document(safeId(shortcutId))
+        try {
+            docRef.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path, auth)
+            throw e
+        }
+    }
+
     /**
      * Deletes all owner-deletable documents under `users/{uid}` in Firestore batches.
      * Note: `audit_logs` are append-only in `firestore.rules` (client deletes are intentionally
@@ -845,7 +927,8 @@ class SarahCloudRepository(
             "weight_matrices",
             "neural_associations",
             "activation_states",
-            "controller_profiles"
+            "controller_profiles",
+            "command_shortcuts"
         )
     }
 }

@@ -95,6 +95,7 @@ dependencies {
   implementation(libs.androidx.camera.view)
   implementation(libs.mlkit.objectdetection)
   implementation(libs.mlkit.imagelabeling)
+  implementation(libs.mlkit.facedetection)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)

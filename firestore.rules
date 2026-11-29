@@ -156,6 +156,21 @@ service cloud.firestore {
              data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0;
     }
 
+    function isValidCommandShortcut(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.triggerPhrase is string && data.triggerPhrase.size() >= 1 && data.triggerPhrase.size() <= 120 &&
+             data.aliasesCsv is string && data.aliasesCsv.size() <= 300 &&
+             data.category in ['ASSISTIVE_VOICE', 'GOOGLE_APPS', 'SYSTEM_OPS', 'PRODUCTIVITY'] &&
+             data.description is string && data.description.size() <= 300 &&
+             data.stepsJson is string && data.stepsJson.size() >= 2 && data.stepsJson.size() <= 16000 &&
+             data.enabled is bool &&
+             data.runCount is int && data.runCount >= 0 &&
+             data.lastRunAtMs is int && data.lastRunAtMs >= 0 &&
+             data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+             data.clientUpdatedAtMs is int && data.clientUpdatedAtMs >= 0;
+    }
+
     match /users/{userId}/memories/{memoryId} {
       allow get: if isOwner(userId) && isValidId(memoryId);
       allow list: if isOwner(userId);
@@ -348,6 +363,26 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'cursorSensitivity', 'touchpadSensitivity', 'deadzone', 'predictionHorizonMs', 'smoothingFactor', 'hapticPreset', 'pollingCapHz', 'mappingsJson', 'activeProfile', 'deviceId', 'clientUpdatedAtMs', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(profileId);
+    }
+
+    match /users/{userId}/command_shortcuts/{shortcutId} {
+      allow get: if isOwner(userId) && isValidId(shortcutId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(shortcutId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'triggerPhrase', 'aliasesCsv', 'category', 'description', 'stepsJson', 'enabled', 'runCount', 'lastRunAtMs', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'triggerPhrase', 'aliasesCsv', 'category', 'description', 'stepsJson', 'enabled', 'runCount', 'lastRunAtMs', 'deviceId', 'clientUpdatedAtMs', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidCommandShortcut(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(shortcutId) &&
+                       isValidCommandShortcut(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'triggerPhrase', 'aliasesCsv', 'category', 'description', 'stepsJson', 'enabled', 'runCount', 'lastRunAtMs', 'deviceId', 'clientUpdatedAtMs', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(shortcutId);
     }
   }
 }

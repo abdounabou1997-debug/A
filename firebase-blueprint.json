@@ -221,6 +221,28 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update." }
       },
       "required": ["userId", "name", "category", "cursorSensitivity", "touchpadSensitivity", "deadzone", "predictionHorizonMs", "smoothingFactor", "hapticPreset", "pollingCapHz", "mappingsJson", "activeProfile", "deviceId", "clientUpdatedAtMs", "createdAt", "updatedAt"]
+    },
+    "CloudCommandShortcutDoc": {
+      "title": "CloudCommandShortcutDoc",
+      "description": "Cross-device synced voice-triggered multi-step Command Shortcut automation macro.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Shortcut display title." },
+        "triggerPhrase": { "type": "string", "description": "Primary voice trigger phrase." },
+        "aliasesCsv": { "type": "string", "description": "Comma-separated alternative voice phrases." },
+        "category": { "type": "string", "enum": ["ASSISTIVE_VOICE", "GOOGLE_APPS", "SYSTEM_OPS", "PRODUCTIVITY"], "description": "Shortcut category." },
+        "description": { "type": "string", "description": "Short summary of what this chain automates." },
+        "stepsJson": { "type": "string", "description": "Serialized JSON array of chained system steps." },
+        "enabled": { "type": "boolean", "description": "Whether the voice trigger is currently active." },
+        "runCount": { "type": "integer", "description": "Cumulative execution counter." },
+        "lastRunAtMs": { "type": "integer", "description": "Epoch milliseconds of last execution." },
+        "deviceId": { "type": "string", "description": "Origin device installation identifier." },
+        "clientUpdatedAtMs": { "type": "integer", "description": "Client update timestamp in epoch milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update." }
+      },
+      "required": ["userId", "name", "triggerPhrase", "aliasesCsv", "category", "description", "stepsJson", "enabled", "runCount", "lastRunAtMs", "deviceId", "clientUpdatedAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -263,6 +285,10 @@
     "/users/{userId}/controller_profiles/{profileId}": {
       "schema": { "$ref": "#/entities/CloudControllerProfileDoc" },
       "description": "User-scoped DualShock 4 cursor, button mapping, and haptic profiles synced across devices."
+    },
+    "/users/{userId}/command_shortcuts/{shortcutId}": {
+      "schema": { "$ref": "#/entities/CloudCommandShortcutDoc" },
+      "description": "User-scoped multi-step voice Command Shortcuts synced across devices."
     }
   }
 }

@@ -86,4 +86,10 @@ interface SarahCloudSyncGateway {
     suspend fun upsertControllerProfile(doc: CloudControllerProfileDoc)
 
     suspend fun deleteControllerProfile(profileId: String)
+
+    suspend fun listCommandShortcutsOnce(limitCount: Long = 60L): List<CloudCommandShortcutDoc>
+
+    suspend fun upsertCommandShortcut(doc: CloudCommandShortcutDoc)
+
+    suspend fun deleteCommandShortcut(shortcutId: String)
 }

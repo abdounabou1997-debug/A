@@ -66,7 +66,8 @@ class CameraVisionPipeline(
     private val hebbianConsolidationIntervalMs: Long = 1600L,
     private val objectKnowledgeModule: CameraObjectKnowledgeModule = CameraObjectKnowledgeModule(),
     private val onSurroundingsMemory: (suspend (summaryText: String, tags: List<String>) -> Unit)? = null,
-    private val onKnowledgeGraphUpdated: (suspend (CameraSurroundingsReport) -> Unit)? = null
+    private val onKnowledgeGraphUpdated: (suspend (CameraSurroundingsReport) -> Unit)? = null,
+    private val headTrackingIntervalMs: Long = 50L
 ) {
     private val _state = MutableStateFlow(LiveVisionState())
     val state: StateFlow<LiveVisionState> = _state.asStateFlow()
@@ -78,10 +79,23 @@ class CameraVisionPipeline(
     private val hebbianCounter = AtomicLong(0L)
     private val kgTriplesCounter = AtomicLong(0L)
     private val lastAnalysisMs = AtomicLong(0L)
+    private val lastHeadFrameMs = AtomicLong(0L)
     private val lastHebbianMs = AtomicLong(0L)
     private val prevFrameTimestampMs = AtomicLong(0L)
     @Volatile
     private var lastSceneClassification: String? = null
+    @Volatile
+    private var headPoseObserver: (suspend (Bitmap) -> Unit)? = null
+    @Volatile
+    private var headPoseStreamActive: Boolean = false
+
+    fun setHeadPoseObserver(
+        active: Boolean,
+        observer: (suspend (Bitmap) -> Unit)?
+    ) {
+        headPoseStreamActive = active
+        headPoseObserver = observer
+    }
 
     private val executorLock = Any()
     @Volatile
@@ -143,9 +157,13 @@ class CameraVisionPipeline(
 
     /**
      * Builds a CameraX [ImageAnalysis] use case bound to [createImageAnalysis] so live frames
-     * stream continuously into [SarahNeuralEngine] without stalling preview rendering.
+     * stream continuously into [SarahNeuralEngine] and/or the high-frequency Head-Tracking pose
+     * estimator without stalling preview rendering.
      */
-    fun createImageAnalysis(scope: CoroutineScope): ImageAnalysis {
+    fun createImageAnalysis(
+        scope: CoroutineScope,
+        runFullVision: Boolean = true
+    ): ImageAnalysis {
         markSessionStarted()
         val resolutionSelector = ResolutionSelector.Builder()
             .setResolutionStrategy(
@@ -163,17 +181,24 @@ class CameraVisionPipeline(
             .build()
 
         imageAnalysis.setAnalyzer(getOrCreateExecutor()) { imageProxy ->
-            if (pausedFlag.get()) {
+            if (pausedFlag.get() && !headPoseStreamActive) {
                 imageProxy.close()
                 return@setAnalyzer
             }
             val now = System.currentTimeMillis()
-            val elapsed = now - lastAnalysisMs.get()
-            if (elapsed < analysisIntervalMs || !processingGate.compareAndSet(false, true)) {
+            val runHeadNow = headPoseStreamActive &&
+                headPoseObserver != null &&
+                (now - lastHeadFrameMs.get()) >= headTrackingIntervalMs
+            val runVisionNow = runFullVision &&
+                !pausedFlag.get() &&
+                (now - lastAnalysisMs.get()) >= analysisIntervalMs
+
+            if ((!runHeadNow && !runVisionNow) || !processingGate.compareAndSet(false, true)) {
                 imageProxy.close()
                 return@setAnalyzer
             }
-            lastAnalysisMs.set(now)
+            if (runHeadNow) lastHeadFrameMs.set(now)
+            if (runVisionNow) lastAnalysisMs.set(now)
 
             val rotation = imageProxy.imageInfo.rotationDegrees
             val bitmap = try {
@@ -192,11 +217,26 @@ class CameraVisionPipeline(
 
             scope.launch(Dispatchers.Default) {
                 try {
-                    processFrameBitmap(
-                        bitmap = bitmap,
-                        rotationDegrees = rotation,
-                        forceHebbian = false
-                    )
+                    if (runHeadNow) {
+                        val observer = headPoseObserver
+                        if (observer != null) {
+                            val upright = rotateBitmapIfNeeded(bitmap, rotation)
+                            try {
+                                observer.invoke(upright)
+                            } finally {
+                                if (upright !== bitmap && !upright.isRecycled) {
+                                    upright.recycle()
+                                }
+                            }
+                        }
+                    }
+                    if (runVisionNow) {
+                        processFrameBitmap(
+                            bitmap = bitmap,
+                            rotationDegrees = rotation,
+                            forceHebbian = false
+                        )
+                    }
                 } catch (t: Throwable) {
                     _state.update { it.copy(lastError = t.localizedMessage ?: "Live neural vision error") }
                 } finally {
@@ -208,6 +248,21 @@ class CameraVisionPipeline(
             }
         }
         return imageAnalysis
+    }
+
+    private fun rotateBitmapIfNeeded(bitmap: Bitmap, rotationDegrees: Int): Bitmap {
+        val normalizedRot = ((rotationDegrees % 360) + 360) % 360
+        if (normalizedRot == 0) return bitmap
+        val matrix = Matrix().apply { postRotate(normalizedRot.toFloat()) }
+        return Bitmap.createBitmap(
+            bitmap,
+            0,
+            0,
+            bitmap.width,
+            bitmap.height,
+            matrix,
+            normalizedRot % 90 != 0
+        )
     }
 
     /**

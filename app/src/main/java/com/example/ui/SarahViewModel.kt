@@ -255,8 +255,27 @@ class SarahViewModel(
             )
     val controllerVoiceEvents = orchestrator.controllerHub.sarahVoiceEvents
 
+    val commandShortcuts: StateFlow<List<com.example.shortcuts.CommandShortcut>> =
+        orchestrator.shortcutSyncManager.observeShortcuts(currentUserId)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                emptyList()
+            )
+    val shortcutExecutionState: StateFlow<com.example.shortcuts.ShortcutExecutionState> =
+        orchestrator.shortcutEngine.executionState
+
+    val headTrackingState: StateFlow<com.example.headtracking.HeadTrackingState> =
+        orchestrator.headGazeController.state
+
     val knowledgeGraphAutoExporter: KnowledgeGraphAutoExporter = KnowledgeGraphAutoExporter(orchestrator.appContext)
     val kgBackupState: StateFlow<KnowledgeGraphBackupState> = knowledgeGraphAutoExporter.state
+
+    private val _appsDoctorReport = MutableStateFlow<com.example.appscli.DoctorReport?>(null)
+    val appsDoctorReport: StateFlow<com.example.appscli.DoctorReport?> = _appsDoctorReport.asStateFlow()
+
+    private val _appsCliLastOutput = MutableStateFlow("")
+    val appsCliLastOutput: StateFlow<String> = _appsCliLastOutput.asStateFlow()
 
     val entanglements: StateFlow<List<com.example.data.local.EntangleEntity>> = db.entangleDao().observeEntanglements()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -798,7 +817,12 @@ class SarahViewModel(
         context = orchestrator.appContext,
         neuralEngine = orchestrator.neuralEngine,
         scope = viewModelScope,
-        onDispatchCommand = { cmd -> executeTerminal(cmd) }
+        onDispatchCommand = { cmd -> executeTerminal(cmd) },
+        shortcutTriggerResolver = { transcript ->
+            com.example.shortcuts.CommandShortcutEngine
+                .matchShortcut(transcript, commandShortcuts.value)
+                ?.let { "shortcut run ${it.id}" }
+        }
     )
     val voiceCommandState: StateFlow<VoiceCommandModuleState> = voiceCommandModule.state
 
@@ -1137,6 +1161,28 @@ class SarahViewModel(
                 }
             }
         }
+        // Keep CameraVisionPipeline's high-rate head-pose observer synced with HeadGazeNavigationController
+        viewModelScope.launch {
+            headTrackingState.collect { ht ->
+                val shouldStream = ht.config.enabled ||
+                    ht.status == com.example.headtracking.HeadTrackingStatus.CALIBRATING
+                if (shouldStream) {
+                    cameraVisionPipeline.setHeadPoseObserver(active = true) { bitmap ->
+                        val pose = orchestrator.facePoseEstimator.estimatePose(
+                            bitmap = bitmap,
+                            mirrorFrontCamera = true
+                        )
+                        if (pose != null) {
+                            orchestrator.headGazeController.processPoseSample(pose)
+                        } else {
+                            orchestrator.headGazeController.onNoFaceFrame()
+                        }
+                    }
+                } else {
+                    cameraVisionPipeline.setHeadPoseObserver(active = false, observer = null)
+                }
+            }
+        }
     }
 
     fun clearBanner() {
@@ -1385,7 +1431,10 @@ class SarahViewModel(
         val clean = command.trim()
         if (clean.isBlank()) return
         if (clean.equals("clear", ignoreCase = true)) {
-            viewModelScope.launch { db.terminalDao().clearHistory(currentUserId) }
+            viewModelScope.launch {
+                db.terminalDao().clearHistory(currentUserId)
+                _appsCliLastOutput.value = ""
+            }
             return
         }
         viewModelScope.launch {
@@ -1401,11 +1450,27 @@ class SarahViewModel(
                     durationMs = dur
                 )
             )
+            if (com.example.appscli.AppsCliCommandRegistry.isAppsCliCommand(clean) || clean.equals("confirm", ignoreCase = true)) {
+                _appsCliLastOutput.value = output
+                _appsDoctorReport.value = orchestrator.appsCliEngine.inspectDoctor()
+            }
             _modelMetrics.value = orchestrator.neuralEngine.getMetrics()
             _architectureSnapshot.value = orchestrator.neuralEngine.getArchitectureSnapshot()
             refreshLearnedAssociations()
             refreshTelemetry()
         }
+    }
+
+    fun refreshAppsDoctor() {
+        viewModelScope.launch {
+            _appsDoctorReport.value = orchestrator.appsCliEngine.inspectDoctor()
+        }
+    }
+
+    fun executeAppsCliFromWorkspace(command: String) {
+        val clean = command.trim()
+        if (clean.isBlank()) return
+        executeTerminal(clean)
     }
 
     fun triggerSelfImprovementCycle() {
@@ -2539,10 +2604,201 @@ class SarahViewModel(
         orchestrator.controllerHub.refreshHardwareStatus()
     }
 
+    fun saveCommandShortcut(shortcut: com.example.shortcuts.CommandShortcut) {
+        viewModelScope.launch {
+            val saved = orchestrator.shortcutSyncManager.saveShortcut(
+                shortcut.copy(userId = shortcut.userId.ifBlank { currentUserId })
+            )
+            _statusBanner.value = "Saved shortcut '${saved.name}' (\"${saved.triggerPhrase}\")"
+        }
+    }
+
+    fun toggleCommandShortcutEnabled(shortcutId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            orchestrator.shortcutSyncManager.setEnabled(currentUserId, shortcutId, enabled)
+            _statusBanner.value = if (enabled) "Shortcut enabled" else "Shortcut paused"
+        }
+    }
+
+    fun duplicateCommandShortcut(shortcut: com.example.shortcuts.CommandShortcut) {
+        viewModelScope.launch {
+            val copy = shortcut.copy(
+                id = "sc_${java.util.UUID.randomUUID().toString().take(12)}",
+                userId = currentUserId,
+                name = "${shortcut.name} (Copy)".take(80),
+                triggerPhrase = "${shortcut.triggerPhrase} 2".take(120),
+                runCount = 0L,
+                lastRunAtMs = 0L,
+                syncedToCloud = false,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            val saved = orchestrator.shortcutSyncManager.saveShortcut(copy)
+            _statusBanner.value = "Duplicated '${saved.name}'"
+        }
+    }
+
+    fun addStarterShortcutTemplate(template: com.example.shortcuts.CommandShortcut) {
+        viewModelScope.launch {
+            val existing = commandShortcuts.value
+            val duplicate = existing.any { it.id == template.id }
+            val next = if (duplicate) {
+                template.copy(
+                    id = "sc_${java.util.UUID.randomUUID().toString().take(12)}",
+                    userId = currentUserId,
+                    name = "${template.name} #${existing.size + 1}".take(80),
+                    triggerPhrase = "${template.triggerPhrase} ${existing.size + 1}".take(120),
+                    runCount = 0L,
+                    lastRunAtMs = 0L,
+                    syncedToCloud = false,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            } else {
+                template.copy(
+                    userId = currentUserId,
+                    syncedToCloud = false,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            val saved = orchestrator.shortcutSyncManager.saveShortcut(next)
+            _statusBanner.value = "Added starter shortcut '${saved.name}'"
+        }
+    }
+
+    fun deleteCommandShortcut(shortcutId: String) {
+        viewModelScope.launch {
+            orchestrator.shortcutSyncManager.deleteShortcut(
+                userId = currentUserId,
+                shortcutId = shortcutId,
+                offlineMode = settings.value.localOnlyMode,
+                isOnline = orchestrator.isNetworkOnline()
+            )
+            _statusBanner.value = "Deleted command shortcut"
+        }
+    }
+
+    fun runCommandShortcutById(shortcutId: String, viaVoice: Boolean = false) {
+        viewModelScope.launch {
+            val target = commandShortcuts.value.firstOrNull { it.id == shortcutId }
+                ?: orchestrator.shortcutEngine.findByQuery(currentUserId, shortcutId)
+            if (target == null) {
+                _statusBanner.value = "Shortcut not found"
+                return@launch
+            }
+            val res = orchestrator.shortcutEngine.executeShortcut(
+                userId = currentUserId,
+                shortcut = target,
+                env = orchestrator.createShortcutExecutionEnvironment(),
+                viaVoice = viaVoice
+            )
+            _statusBanner.value = res.summaryMessage
+            _appsDoctorReport.value = orchestrator.appsCliEngine.inspectDoctor()
+        }
+    }
+
+    fun runCommandShortcutByUtterance(utterance: String, viaVoice: Boolean = true) {
+        viewModelScope.launch {
+            val matched = orchestrator.shortcutEngine.findEnabledMatch(currentUserId, utterance)
+            if (matched == null) {
+                _statusBanner.value = "No enabled shortcut matched \"$utterance\""
+                return@launch
+            }
+            val res = orchestrator.shortcutEngine.executeShortcut(
+                userId = currentUserId,
+                shortcut = matched,
+                env = orchestrator.createShortcutExecutionEnvironment(),
+                viaVoice = viaVoice
+            )
+            _statusBanner.value = res.summaryMessage
+        }
+    }
+
+    fun approvePausedCommandShortcut() {
+        viewModelScope.launch {
+            val res = orchestrator.shortcutEngine.approveAndResumePending(
+                userId = currentUserId,
+                env = orchestrator.createShortcutExecutionEnvironment()
+            )
+            if (res != null) {
+                _statusBanner.value = res.summaryMessage
+            }
+        }
+    }
+
+    fun cancelPausedCommandShortcut() {
+        viewModelScope.launch {
+            val res = orchestrator.shortcutEngine.cancelPendingShortcut(
+                userId = currentUserId,
+                env = orchestrator.createShortcutExecutionEnvironment()
+            )
+            if (res != null) {
+                _statusBanner.value = res.summaryMessage
+            }
+        }
+    }
+
+    fun dismissShortcutExecutionMonitor() {
+        orchestrator.shortcutEngine.clearExecutionState()
+    }
+
+    fun syncCommandShortcutsCloud() {
+        viewModelScope.launch {
+            orchestrator.shortcutSyncManager.syncWithCloud(
+                userId = currentUserId,
+                offlineMode = settings.value.localOnlyMode,
+                isOnline = orchestrator.isNetworkOnline()
+            ).fold(
+                onSuccess = { res -> _statusBanner.value = res.message },
+                onFailure = { err -> _statusBanner.value = "Sync note: ${err.localizedMessage ?: "Saved offline"}" }
+            )
+        }
+    }
+
+    fun toggleHeadTracking(enabled: Boolean) {
+        if (enabled) {
+            orchestrator.controllerHub.refreshHardwareSpecs()
+        }
+        orchestrator.headGazeController.setEnabled(enabled)
+        _statusBanner.value = if (enabled) {
+            "Head & Gaze Navigation ON — move your head to steer cursor"
+        } else {
+            "Head & Gaze Navigation OFF"
+        }
+    }
+
+    fun startHeadTrackingCalibration() {
+        orchestrator.controllerHub.refreshHardwareSpecs()
+        orchestrator.headGazeController.startCalibration(enableAfterCalibration = true)
+        _statusBanner.value = "Look at the center reticle to calibrate neutral head pose…"
+    }
+
+    fun resetHeadTrackingCalibration() {
+        orchestrator.headGazeController.resetCalibration()
+        _statusBanner.value = "Head & Gaze center calibration reset to 0°"
+    }
+
+    fun resumeHeadTracking() {
+        orchestrator.headGazeController.resumeFromPause()
+        _statusBanner.value = "Head & Gaze Navigation resumed"
+    }
+
+    fun updateHeadTrackingConfig(config: com.example.headtracking.HeadTrackingConfig) {
+        orchestrator.headGazeController.applyConfig(config, notifyPersistence = true)
+    }
+
+    fun refreshHeadTrackingReadiness(cameraGranted: Boolean, accessibilityActive: Boolean) {
+        orchestrator.headGazeController.updateEnvironmentReadiness(
+            cameraPermissionGranted = cameraGranted,
+            accessibilityServiceEnabled = accessibilityActive
+        )
+        orchestrator.controllerHub.setAccessibilityEnabled(accessibilityActive)
+    }
+
     override fun onCleared() {
         orchestrator.batteryUsageService.stopMonitoring()
         orchestrator.sensorAffectPredictor.stopMonitoring()
         orchestrator.controllerHub.stopMonitoring()
+        cameraVisionPipeline.setHeadPoseObserver(active = false, observer = null)
+        orchestrator.facePoseEstimator.close()
         cameraVisionPipeline.shutdown()
         voiceInteractionPipeline.shutdown()
         acousticBargeInMonitor.stopMonitoring()

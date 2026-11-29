@@ -220,4 +220,21 @@ data class ControllerProfileEntity(
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "command_shortcuts")
+data class CommandShortcutEntity(
+    @PrimaryKey val id: String = UUID.randomUUID().toString(),
+    val userId: String,
+    val name: String,
+    val triggerPhrase: String,
+    val aliasesCsv: String = "",
+    val category: String = "ASSISTIVE_VOICE",
+    val description: String = "",
+    val stepsJson: String = "[]",
+    val isEnabled: Boolean = true,
+    val runCount: Long = 0L,
+    val lastRunAtMs: Long = 0L,
+    val syncedToCloud: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
 

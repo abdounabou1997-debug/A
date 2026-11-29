@@ -39,7 +39,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -48,10 +50,16 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -65,6 +73,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,7 +87,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.appscli.DoctorReport
 import com.example.core.security.SarahSettingsState
+import com.example.data.local.AuditLogEntity
 import com.example.integrations.GitHubContentDto
 import com.example.integrations.GitHubRepoDto
 import com.example.integrations.ShadowSarahState
@@ -86,6 +97,8 @@ import com.example.integrations.WebResearchTool
 import com.example.ui.GitHubBrowserState
 import com.example.ui.StorageWorkspaceState
 import com.example.ui.WebWorkspaceState
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import com.example.ai.v2.NetworkFeature
 import com.example.ai.v2.NetworkGate
@@ -128,6 +141,14 @@ fun WorkspaceScreen(
     onConfirmAdultAge: () -> Unit = {},
     onProbeTorProxy: (String, Int) -> Unit = { _, _ -> },
     onBrowseOnionUrl: (String, String, Int) -> Unit = { _, _, _ -> },
+    appsDoctorReport: DoctorReport? = null,
+    appsCliLastOutput: String = "",
+    auditLogs: List<AuditLogEntity> = emptyList(),
+    onRunAppsCliCommand: (String) -> Unit = {},
+    onRefreshAppsDoctor: () -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
+    onRequestVoicePermission: () -> Unit = {},
     initialSubTab: Int = 0,
     modifier: Modifier = Modifier
 ) {
@@ -143,11 +164,11 @@ fun WorkspaceScreen(
             containerColor = CarbonSurface.copy(alpha = 0.92f),
             contentColor = CoralPrimary
         ) {
-            listOf("GitHub", "Live Web", "Storage", "Shadow").forEachIndexed { idx, label ->
+            listOf("GitHub", "Live Web", "Storage", "Shadow", "Apps CLI").forEachIndexed { idx, label ->
                 Tab(
                     selected = selectedSubTab == idx,
                     onClick = { selectedSubTab = idx },
-                    text = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                    text = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) },
                     modifier = Modifier.testTag("workspace_tab_$idx")
                 )
             }
@@ -199,7 +220,7 @@ fun WorkspaceScreen(
                     onIndexFolder = onIndexFolder
                 )
 
-                else -> ShadowSarahPanel(
+                3 -> ShadowSarahPanel(
                     state = shadowSarahState,
                     stealthDarkMode = settings.stealthDarkMode,
                     onToggleStealthMode = onToggleStealthDarkMode,
@@ -207,6 +228,17 @@ fun WorkspaceScreen(
                     onBrowseOnionUrl = onBrowseOnionUrl,
                     adultModeVerified = settings.adultModeVerified,
                     onConfirmAdultAge = onConfirmAdultAge
+                )
+
+                else -> AppsCliWorkspaceTab(
+                    doctorReport = appsDoctorReport,
+                    lastOutput = appsCliLastOutput,
+                    auditLogs = auditLogs,
+                    onRunCommand = onRunAppsCliCommand,
+                    onRefreshDoctor = onRefreshAppsDoctor,
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onOpenNotificationSettings = onOpenNotificationSettings,
+                    onRequestVoicePermission = onRequestVoicePermission
                 )
             }
         }
@@ -1392,6 +1424,374 @@ private fun StorageSafWorkspaceTab(
                     }
                     Text(file.mimeType, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(file.excerpt.take(280), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppsCliWorkspaceTab(
+    doctorReport: DoctorReport?,
+    lastOutput: String,
+    auditLogs: List<AuditLogEntity>,
+    onRunCommand: (String) -> Unit,
+    onRefreshDoctor: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRequestVoicePermission: () -> Unit
+) {
+    var cliInput by remember { mutableStateOf("doctor") }
+    var jsonMode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onRefreshDoctor()
+    }
+
+    val appsCliAuditLogs = remember(auditLogs) {
+        auditLogs.filter {
+            it.pipeline == "APPS_CLI" ||
+                it.action.startsWith("APPS_CLI") ||
+                it.action.startsWith("TERMINAL_APPS") ||
+                it.action.startsWith("TERMINAL_SCREEN") ||
+                it.action.startsWith("TERMINAL_NOTIF") ||
+                it.action.startsWith("TERMINAL_DOCTOR")
+        }.take(25)
+    }
+
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+    LazyColumn(
+        contentPadding = PaddingValues(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("workspace_apps_cli_tab")
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = CarbonSurface,
+                border = BorderStroke(1.dp, GraphiteBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = CyanTertiary)
+                            Text("Sarah Apps CLI Doctor", style = MaterialTheme.typography.titleSmall)
+                        }
+                        val readyLabel = when {
+                            doctorReport == null -> "CHECKING..."
+                            doctorReport.fullDeviceModeReady -> "FULL VOICE READY"
+                            else -> "${doctorReport.readyCount}/${doctorReport.totalChecks} READY"
+                        }
+                        StatusPill(
+                            label = readyLabel,
+                            color = if (doctorReport?.fullDeviceModeReady == true) EmeraldHealthy else AmberSecondary
+                        )
+                    }
+
+                    Text(
+                        text = if (doctorReport != null) {
+                            "Full Device Mode discovered ${doctorReport.installedAppCount} launchable apps (${doctorReport.googleAppCount} Google apps). Secure banking/password screens are strictly blocked."
+                        } else {
+                            "Inspecting device permissions for hands-free voice control..."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    doctorReport?.checks?.forEach { chk ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SlateSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                (if (chk.granted) EmeraldHealthy else AmberSecondary).copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (chk.granted) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                            contentDescription = null,
+                                            tint = if (chk.granted) EmeraldHealthy else AmberSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(chk.title, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                    StatusPill(
+                                        label = if (chk.granted) "OK" else "MISSING",
+                                        color = if (chk.granted) EmeraldHealthy else CrimsonAlert
+                                    )
+                                }
+                                Text(
+                                    text = chk.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!chk.granted) {
+                                    Text(
+                                        text = "Setup: ${chk.actionHint}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AmberSecondary
+                                    )
+                                    when (chk.key) {
+                                        "accessibility_service" -> OutlinedButton(
+                                            onClick = onOpenAccessibilitySettings,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("apps_cli_enable_accessibility_btn")
+                                        ) {
+                                            Text("Open Accessibility Settings")
+                                        }
+                                        "notification_listener" -> OutlinedButton(
+                                            onClick = onOpenNotificationSettings,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("apps_cli_enable_notif_btn")
+                                        ) {
+                                            Text("Open Notification Access")
+                                        }
+                                        "record_audio" -> OutlinedButton(
+                                            onClick = onRequestVoicePermission,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("apps_cli_enable_mic_btn")
+                                        ) {
+                                            Text("Grant Microphone Permission")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onRefreshDoctor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("apps_cli_refresh_doctor_btn")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Re-run Doctor Check")
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = CarbonSurface,
+                border = BorderStroke(1.dp, GraphiteBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Terminal, contentDescription = null, tint = CoralPrimary)
+                            Text("Apps CLI Console", style = MaterialTheme.typography.titleSmall)
+                        }
+                        FilterChip(
+                            selected = jsonMode,
+                            onClick = { jsonMode = !jsonMode },
+                            label = { Text("--json", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = CyanTertiary.copy(alpha = 0.22f),
+                                selectedLabelColor = CyanTertiary
+                            ),
+                            modifier = Modifier.testTag("workspace_apps_cli_json_toggle")
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "doctor",
+                            "apps list",
+                            "apps search google",
+                            "apps guide gmail",
+                            "screen read",
+                            "notifications list"
+                        ).forEach { preset ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    cliInput = preset
+                                    val fullCmd = if (jsonMode && !preset.contains("--json")) "$preset --json" else preset
+                                    onRunCommand(fullCmd)
+                                },
+                                label = {
+                                    Text(
+                                        text = preset,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily)
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = cliInput,
+                            onValueChange = { cliInput = it },
+                            placeholder = { Text("e.g. apps open gmail | screen tap Compose") },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = CoralPrimary,
+                                unfocusedBorderColor = GraphiteBorder,
+                                focusedContainerColor = SlateSurface,
+                                unfocusedContainerColor = SlateSurface
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("workspace_apps_cli_input")
+                        )
+                        Button(
+                            onClick = {
+                                val trimmed = cliInput.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    val fullCmd = if (jsonMode && !trimmed.contains("--json")) "$trimmed --json" else trimmed
+                                    onRunCommand(fullCmd)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CoralPrimary),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("workspace_apps_cli_run_button")
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Run Apps CLI command", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    if (lastOutput.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ObsidianBg,
+                            border = BorderStroke(1.dp, GraphiteBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("workspace_apps_cli_output")
+                        ) {
+                            Text(
+                                text = lastOutput,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = EmeraldHealthy,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Workspace Apps CLI Action Log (${appsCliAuditLogs.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = CyanTertiary
+            )
+        }
+
+        if (appsCliAuditLogs.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = CarbonSurface,
+                    border = BorderStroke(1.dp, GraphiteBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Every Apps CLI command, screen action, notification open, confirmation, and security block is recorded here automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(appsCliAuditLogs, key = { it.id }) { log ->
+                val statusColor = when (log.status.uppercase(Locale.US)) {
+                    "SUCCESS" -> EmeraldHealthy
+                    "DENIED" -> CrimsonAlert
+                    else -> AmberSecondary
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = CarbonSurface,
+                    border = BorderStroke(1.dp, GraphiteBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = log.action,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = CyanTertiary
+                            )
+                            StatusPill(label = log.status, color = statusColor)
+                        }
+                        Text(
+                            text = log.detail,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily)
+                        )
+                        Text(
+                            text = "${timeFmt.format(Date(log.createdAtMs))} • ${log.latencyMs}ms • #${log.integrityHash.take(8)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

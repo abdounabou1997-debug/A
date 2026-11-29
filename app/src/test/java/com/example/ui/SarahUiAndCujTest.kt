@@ -464,7 +464,9 @@ class SarahUiAndCujTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("quick_cmd_status").performClick()
+        composeRule.onNodeWithTag("quick_cmd_status")
+            .performScrollTo()
+            .performClick()
         composeRule.onNodeWithTag("terminal_command_input").performTextInput("model inspect")
         composeRule.onNodeWithTag("terminal_run_button").performClick()
         composeRule.waitForIdle()

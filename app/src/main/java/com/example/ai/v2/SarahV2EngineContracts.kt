@@ -488,6 +488,195 @@ class HybridCognitiveEngine(
             )
         }
 
+        // Sarah Apps CLI hands-free voice routes (assistive phone & Google apps control)
+        if (lower in setOf("apps doctor", "run apps doctor", "check app permissions", "check accessibility permissions", "doctor")) {
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "apps_discover").put("args", JSONObject().put("subcommand", "doctor")).toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "apps_discover", ToolPermissionTier.TIER_A_AUTO, "DOCTOR")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Running Sarah Apps CLI diagnostics now.",
+                trace = "Lane 0 • Apps CLI Doctor",
+                toolCall = valid?.call
+            )
+        }
+
+        if (lower.contains("what is on my screen") || lower.contains("what's on my screen") ||
+            lower.contains("read the screen") || lower == "read screen" || lower == "screen read"
+        ) {
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "screen_inspect").put("args", JSONObject()).toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "screen_inspect", ToolPermissionTier.TIER_A_AUTO, "READ")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Reading the active screen.",
+                trace = "Lane 0 • Screen Read",
+                toolCall = valid?.call
+            )
+        }
+
+        if (lower.contains("read notifications") || lower.contains("list notifications") ||
+            lower.contains("check notifications") || lower == "notifications" || lower == "notifications list"
+        ) {
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "notifications_cli").put("args", JSONObject().put("subcommand", "list")).toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "notifications_cli", ToolPermissionTier.TIER_A_AUTO, "LIST")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Checking your notifications.",
+                trace = "Lane 0 • Notifications List",
+                toolCall = valid?.call
+            )
+        }
+
+        val notifOpenMatch = Regex("""^open notification\s+(\S+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (notifOpenMatch != null) {
+            val nid = notifOpenMatch.groupValues[1].trim()
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "notifications_cli")
+                    .put("args", JSONObject().put("subcommand", "open").put("id", nid))
+                    .toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "notifications_cli", ToolPermissionTier.TIER_A_AUTO, "OPEN")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Opening notification $nid.",
+                trace = "Lane 0 • Notification Open",
+                toolCall = valid?.call
+            )
+        }
+
+        val scrollMatch = Regex("""^(?:please\s+)?scroll\s+(up|down|left|right)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (scrollMatch != null) {
+            val dir = scrollMatch.groupValues[1].lowercase(Locale.US)
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "screen_interact")
+                    .put("args", JSONObject().put("action", "scroll").put("direction", dir))
+                    .toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "screen_interact", ToolPermissionTier.TIER_B_CONFIRM, "SCROLL")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Scrolling $dir.",
+                trace = "Lane 0 • Screen Scroll",
+                toolCall = valid?.call
+            )
+        }
+
+        if (lower in setOf("press back", "navigate back", "system back", "screen back")) {
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "screen_interact").put("args", JSONObject().put("action", "back")).toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "screen_interact", ToolPermissionTier.TIER_B_CONFIRM, "BACK")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Going back.",
+                trace = "Lane 0 • System Back",
+                toolCall = valid?.call
+            )
+        }
+
+        if (lower in setOf("press home", "go home", "go to home screen", "screen home")) {
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "screen_interact").put("args", JSONObject().put("action", "home")).toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "screen_interact", ToolPermissionTier.TIER_B_CONFIRM, "HOME")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Going to Home screen.",
+                trace = "Lane 0 • System Home",
+                toolCall = valid?.call
+            )
+        }
+
+        val tapMatch = Regex("""^(?:please\s+)?(?:tap|click|press button)\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (tapMatch != null) {
+            val target = tapMatch.groupValues[1].trim()
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "screen_interact")
+                    .put("args", JSONObject().put("action", "tap").put("target", target))
+                    .toString()
+            ) as? ToolValidationResult.Valid
+            if (valid != null) {
+                val tapRisk = com.example.appscli.ScreenSafetyGuard.assessTapAction(target, null, null)
+                if (tapRisk.requiresConfirmation) {
+                    val conf = PendingToolConfirmation(
+                        call = valid.call,
+                        humanSummary = "Tap '$target' on screen",
+                        riskNote = tapRisk.reason ?: "Confirm sensitive action before tapping. Say 'yes' or tap Approve."
+                    )
+                    actionLog.record(InferenceLane.LANE_0_REFLEX, "screen_interact", ToolPermissionTier.TIER_B_CONFIRM, "AWAITING_CONFIRM")
+                    return LaneRouteDecision.ReflexHandled(
+                        lane = InferenceLane.LANE_0_REFLEX,
+                        immediateReply = "Confirm before tapping '$target': ${tapRisk.reason}",
+                        trace = "Lane 0 • Safety Confirm",
+                        pendingConfirmation = conf
+                    )
+                }
+                actionLog.record(InferenceLane.LANE_0_REFLEX, "screen_interact", ToolPermissionTier.TIER_B_CONFIRM, "TAP")
+                return LaneRouteDecision.ReflexHandled(
+                    lane = InferenceLane.LANE_0_REFLEX,
+                    immediateReply = "Tapping '$target'.",
+                    trace = "Lane 0 • Screen Tap",
+                    toolCall = valid.call
+                )
+            }
+        }
+
+        val typeMatch = Regex("""^(?:please\s+)?type\s+(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (typeMatch != null) {
+            val txt = typeMatch.groupValues[1].trim()
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "screen_interact")
+                    .put("args", JSONObject().put("action", "type").put("text", txt))
+                    .toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "screen_interact", ToolPermissionTier.TIER_B_CONFIRM, "TYPE")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Typing text.",
+                trace = "Lane 0 • Screen Type",
+                toolCall = valid?.call
+            )
+        }
+
+        val openAppVoiceMatch = Regex("""^(?:please\s+)?(?:open|launch)\s+(gmail|google maps|maps|youtube|google calendar|calendar|clock|chrome|google drive|drive|keep|messages|photos|phone|dialer|contacts|files|play store|spotify|whatsapp|telegram)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (openAppVoiceMatch != null) {
+            val appName = openAppVoiceMatch.groupValues[1].trim()
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "apps_control")
+                    .put("args", JSONObject().put("subcommand", "open").put("pkg", appName))
+                    .toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "apps_control", ToolPermissionTier.TIER_B_CONFIRM, "OPEN_APP")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Opening $appName.",
+                trace = "Lane 0 • Open $appName",
+                toolCall = valid?.call
+            )
+        }
+
+        val guideMatch = Regex("""^(?:app\s+)?guide\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE).find(clean)
+        if (guideMatch != null) {
+            val target = guideMatch.groupValues[1].trim()
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", "apps_discover")
+                    .put("args", JSONObject().put("subcommand", "guide").put("target", target))
+                    .toString()
+            ) as? ToolValidationResult.Valid
+            actionLog.record(InferenceLane.LANE_0_REFLEX, "apps_discover", ToolPermissionTier.TIER_A_AUTO, "GUIDE")
+            return LaneRouteDecision.ReflexHandled(
+                lane = InferenceLane.LANE_0_REFLEX,
+                immediateReply = "Loading guide for $target.",
+                trace = "Lane 0 • Apps Guide",
+                toolCall = valid?.call
+            )
+        }
+
         // Determine Lane 1 vs Lane 2 with ThermalGovernor cap
         val explicitDeep = lower.contains("think harder") ||
             lower.contains("deep analysis") ||

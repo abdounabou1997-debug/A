@@ -38,8 +38,19 @@
     <string name="admin_snapshot_export_file">Export JSON File</string>
     <string name="admin_sync_room_label">Room SQLite</string>
     <string name="admin_sync_firestore_label">Cloud Firestore</string>
-    <string name="ds4_accessibility_service_description">Sarah AI DualShock 4 Predictive Cursor &amp; Controller Driver — translates controller touchpad, analog sticks, and button mappings into precision touch gestures across any screen.</string>
+    <string name="ds4_accessibility_service_description">Sarah AI Voice &amp; Controller Accessibility — reads non-sensitive screen layout for hands-free voice navigation (tap, type, scroll, back, home) and translates controller input into gestures across apps.</string>
+    <string name="sarah_notification_listener_label">Sarah Notifications Reader</string>
     <string name="sarah_widget_description">Sarah AI Quick Stage, Voice, Vision &amp; Future Society Studio</string>
     <string name="qs_tile_stage_label">Ask Sarah</string>
     <string name="qs_tile_privacy_label">Sarah 0B Lock</string>
+    <string name="head_tracking_title">Head &amp; Gaze Control</string>
+    <string name="head_tracking_subtitle">Hands-Free Camera Navigation</string>
+    <string name="head_tracking_open_desc">Open Head-Tracking &amp; Gaze Control</string>
+    <string name="head_tracking_calibrate_cta">Calibrate Center Pose</string>
+    <string name="head_tracking_reset_calibration_cta">Reset Calibration</string>
+    <string name="head_tracking_start_cta">Start Head Control</string>
+    <string name="head_tracking_stop_cta">Pause Head Control</string>
+    <string name="head_tracking_grant_camera_cta">Grant Camera Access</string>
+    <string name="head_tracking_enable_a11y_cta">Enable Accessibility Overlay</string>
+    <string name="camera_head_cursor_cta">Head Cursor</string>
 </resources>

@@ -16,6 +16,9 @@ sealed class SarahConversationalAction {
     data object StopHandsFreeVoice : SarahConversationalAction()
     data class SetVoiceAutoSpeak(val enabled: Boolean) : SarahConversationalAction()
     data object OpenController : SarahConversationalAction()
+    data object OpenHeadTracking : SarahConversationalAction()
+    data class SetHeadTracking(val enabled: Boolean, val calibrate: Boolean = false) : SarahConversationalAction()
+    data object OpenShortcuts : SarahConversationalAction()
     data object OpenAdmin : SarahConversationalAction()
     data class SwitchContextMode(val mode: PersonalityContextMode) : SarahConversationalAction()
     data class SetLocalOnlyMode(val enabled: Boolean) : SarahConversationalAction()
@@ -259,6 +262,41 @@ object SarahConversationalRouter {
             return SarahConversationalAction.OpenWorkspace
         }
 
+        // 10.2 Head-Tracking & Gaze-Control Hands-Free Navigation (before generic mouse/controller routing)
+        if (
+            lower.contains("calibrate head") ||
+            lower.contains("recalibrate head") ||
+            lower.contains("calibrate gaze") ||
+            lower.contains("center head cursor") ||
+            lower.contains("calibrate center pose")
+        ) {
+            return SarahConversationalAction.SetHeadTracking(enabled = true, calibrate = true)
+        }
+        if (
+            (lower.contains("stop") || lower.contains("disable") || lower.contains("turn off") || lower.contains("pause")) &&
+            (lower.contains("head tracking") || lower.contains("head-tracking") || lower.contains("gaze control") || lower.contains("gaze navigation") || lower.contains("head cursor") || lower.contains("eye tracking"))
+        ) {
+            return SarahConversationalAction.SetHeadTracking(enabled = false, calibrate = false)
+        }
+        if (
+            (lower.contains("start") || lower.contains("enable") || lower.contains("turn on") || lower.contains("activate")) &&
+            (lower.contains("head tracking") || lower.contains("head-tracking") || lower.contains("gaze control") || lower.contains("gaze navigation") || lower.contains("head cursor") || lower.contains("eye tracking"))
+        ) {
+            return SarahConversationalAction.SetHeadTracking(enabled = true, calibrate = false)
+        }
+        if (
+            lower.contains("head tracking") ||
+            lower.contains("head-tracking") ||
+            lower.contains("gaze control") ||
+            lower.contains("gaze navigation") ||
+            lower.contains("head cursor") ||
+            lower.contains("eye tracking") ||
+            lower.contains("hands-free cursor") ||
+            lower.contains("hands free cursor")
+        ) {
+            return SarahConversationalAction.OpenHeadTracking
+        }
+
         // 10.5 DualShock 4 / Controller & Predictive Mouse Cursor
         if (
             lower.contains("dualshock") ||
@@ -271,6 +309,22 @@ object SarahConversationalRouter {
             ((lower.contains("open") || lower.contains("connect") || lower.contains("setup") || lower.contains("configure")) && lower.contains("controller"))
         ) {
             return SarahConversationalAction.OpenController
+        }
+
+        // 10.7 Command Shortcuts & Voice Automation Chains
+        if (
+            lower.contains("command shortcut") ||
+            lower.contains("voice shortcut") ||
+            lower.contains("voice macro") ||
+            lower.contains("automation shortcut") ||
+            lower.contains("shortcut studio") ||
+            lower.contains("open shortcuts") ||
+            lower.contains("manage shortcuts") ||
+            lower.contains("show shortcuts") ||
+            lower.contains("edit shortcuts") ||
+            lower == "shortcuts"
+        ) {
+            return SarahConversationalAction.OpenShortcuts
         }
 
         // 11. Full Terminal Console

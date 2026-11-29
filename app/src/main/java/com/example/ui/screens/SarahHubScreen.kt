@@ -27,6 +27,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,9 +65,11 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -119,9 +122,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -191,12 +197,13 @@ import com.example.ui.components.SarahHaptics
 import com.example.ui.components.SarahStageHost
 import com.example.ui.components.SarahUhdAmbientBackdrop
 import com.example.ui.components.SarahUhdLivingOrb
-import com.example.ui.components.SarahVoiceWaveformCanvas
 import com.example.ui.components.StatusPill
 import com.example.ui.components.VoiceListeningEdgePulseOverlay
 import com.example.ui.components.VoiceListeningStatusBanner
 import com.example.ui.components.VoicePulseHalo
+import com.example.ui.components.VoiceWaveformOverlay
 import com.example.ui.components.WarmActionChip
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.example.ui.theme.AmberSecondary
 import com.example.ui.theme.CyanTertiary
 import com.example.ui.theme.EmeraldHealthy
@@ -253,6 +260,12 @@ fun SarahHubScreen(
     onRefreshSandboxFiles: () -> Unit = {},
     controllerConnected: Boolean = false,
     onOpenControllerHub: () -> Unit = {},
+    onOpenShortcuts: () -> Unit = {},
+    headTrackingState: com.example.headtracking.HeadTrackingState = com.example.headtracking.HeadTrackingState(),
+    showInAppHeadCursor: Boolean = false,
+    onOpenHeadTracking: () -> Unit = {},
+    onToggleHeadTrackingQuick: (Boolean) -> Unit = {},
+    onCameraModalVisibilityChanged: (Boolean) -> Unit = {},
     userEmail: String? = null,
     stageState: SceneDirectorState = SceneDirectorState(),
     thermalState: ThermalGovernanceState = ThermalGovernanceState(),
@@ -310,6 +323,16 @@ fun SarahHubScreen(
         }
     }
 
+    LaunchedEffect(showCameraModal) {
+        onCameraModalVisibilityChanged(showCameraModal)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onCameraModalVisibilityChanged(false)
+        }
+    }
+
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size, streamingText) {
         if (messages.isNotEmpty()) {
@@ -320,6 +343,8 @@ fun SarahHubScreen(
     // Clear human-like Max Black voice synthesis with US-English female voice selection & utterance tracking
     val voiceSynthesizer = remember(context) { MaxBlackVoiceSynthesizer(context.applicationContext) }
     val speechSnapshot by voiceSynthesizer.snapshot.collectAsState()
+    val fallbackBargeInFlow = remember { MutableStateFlow(com.example.ai.AcousticBargeInState()) }
+    val bargeInState by (acousticBargeInMonitor?.state ?: fallbackBargeInFlow).collectAsState()
     LaunchedEffect(speechSnapshot.isSpeaking, handsFreeVoiceEnabled, acousticBargeInMonitor) {
         val hasMic = ContextCompat.checkSelfPermission(
             context,
@@ -1376,6 +1401,40 @@ fun SarahHubScreen(
                                 modifier = Modifier.size(19.dp)
                             )
                         }
+
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenShortcuts()
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_command_shortcuts_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = "Command Shortcuts",
+                                tint = atmosphere.accentPrimary.copy(alpha = 0.88f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenHeadTracking()
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_head_tracking_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccessibilityNew,
+                                contentDescription = "Head & Gaze Navigation",
+                                tint = if (headTrackingState.config.enabled) EmeraldHealthy else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1394,6 +1453,61 @@ fun SarahHubScreen(
             rmsDb = voiceState.rmsDb,
             modifier = Modifier.fillMaxSize()
         )
+
+        // Floating Real-Time Microphone Waveform Overlay over the interface when listening outside the modal
+        VoiceWaveformOverlay(
+            visible = !showVoiceModal && (isActivelyListening || voiceState.isProcessing),
+            voiceState = voiceState,
+            atmosphere = atmosphere,
+            contextMode = voicePersonalityProfile.contextMode,
+            voiceProfile = voicePersonalityProfile,
+            overrideRmsDb = if (!voiceState.isListening && bargeInState.isMonitoring) bargeInState.liveMicRmsDb else null,
+            isSpeaking = speechSnapshot.isSpeaking,
+            embeddedInDialog = false,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 180.dp)
+                .widthIn(max = 420.dp)
+        )
+
+        // Lightweight in-app Head Cursor + Dwell indicator when system accessibility overlay isn't active yet
+        if (headTrackingState.config.enabled && showInAppHeadCursor) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("in_app_head_cursor_overlay")
+            ) {
+                val pt = Offset(
+                    x = headTrackingState.normalizedCursorX.coerceIn(0.03f, 0.97f) * size.width,
+                    y = headTrackingState.normalizedCursorY.coerceIn(0.03f, 0.97f) * size.height
+                )
+                drawCircle(
+                    color = atmosphere.accentPrimary.copy(alpha = 0.24f),
+                    radius = 22.dp.toPx(),
+                    center = pt
+                )
+                drawCircle(
+                    color = CyanTertiary,
+                    radius = 12.dp.toPx(),
+                    center = pt,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                if (headTrackingState.dwellProgress > 0.02f) {
+                    val arcR = 19.dp.toPx()
+                    drawArc(
+                        color = EmeraldHealthy,
+                        startAngle = -90f,
+                        sweepAngle = 360f * headTrackingState.dwellProgress.coerceIn(0f, 1f),
+                        useCenter = false,
+                        topLeft = Offset(pt.x - arcR, pt.y - arcR),
+                        size = Size(arcR * 2f, arcR * 2f),
+                        style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                drawCircle(color = atmosphere.accentPrimary, radius = 4.dp.toPx(), center = pt)
+            }
+        }
     }
 
     if (showVoiceModal) {
@@ -1402,6 +1516,7 @@ fun SarahHubScreen(
             voiceState = voiceState,
             voicePersonalityProfile = voicePersonalityProfile,
             speechSnapshot = speechSnapshot,
+            overrideRmsDb = if (!voiceState.isListening && bargeInState.isMonitoring) bargeInState.liveMicRmsDb else null,
             handsFreeEnabled = handsFreeVoiceEnabled,
             onToggleHandsFree = { enabled ->
                 handsFreeVoiceEnabled = enabled
@@ -1450,7 +1565,12 @@ fun SarahHubScreen(
                 onSendMessage(summaryPrompt, null, false) { reply ->
                     if (settings.voiceAutoSpeak) speakOut(reply)
                 }
-            }
+            },
+            headTrackingActive = headTrackingState.config.enabled,
+            headTrackingCursorX = headTrackingState.normalizedCursorX,
+            headTrackingCursorY = headTrackingState.normalizedCursorY,
+            headTrackingDwellProgress = headTrackingState.dwellProgress,
+            onToggleHeadTracking = onToggleHeadTrackingQuick
         )
     }
 
@@ -1499,6 +1619,14 @@ fun SarahHubScreen(
             onOpenStageScene = { scene ->
                 showEscapeHatchSheet = false
                 onStageUiEvent(UiEvent.OpenScene(scene, title = scene.label))
+            },
+            onOpenShortcuts = {
+                showEscapeHatchSheet = false
+                onOpenShortcuts()
+            },
+            onOpenHeadTracking = {
+                showEscapeHatchSheet = false
+                onOpenHeadTracking()
             },
             onRunBenchmark = {
                 showEscapeHatchSheet = false
@@ -1737,6 +1865,8 @@ private fun SarahEscapeHatchDialog(
     onSetSassLevel: (Int) -> Unit,
     onSelectClarityMode: (CognitiveClarityMode) -> Unit = {},
     onOpenStageScene: (SceneType) -> Unit,
+    onOpenShortcuts: () -> Unit = {},
+    onOpenHeadTracking: () -> Unit = {},
     onRunBenchmark: () -> Unit,
     onClearActionLog: () -> Unit,
     onSetCloudMemoryLevel: (CloudMemoryLevel) -> Unit = {},
@@ -2033,6 +2163,26 @@ private fun SarahEscapeHatchDialog(
                                     Text(label)
                                 }
                             }
+                            OutlinedButton(
+                                onClick = onOpenShortcuts,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("escape_hatch_shortcuts_button")
+                            ) {
+                                Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Shortcuts")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenHeadTracking,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("escape_hatch_head_tracking_button")
+                            ) {
+                                Icon(Icons.Rounded.AccessibilityNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Head & Gaze")
+                            }
                         }
 
                         Row(
@@ -2267,6 +2417,7 @@ private fun VoiceDialogueDialog(
     voiceState: VoiceInteractionState,
     voicePersonalityProfile: VoicePersonalityProfile = VoicePersonalityProfile(),
     speechSnapshot: MaxBlackSpeechSnapshot = MaxBlackSpeechSnapshot(),
+    overrideRmsDb: Float? = null,
     handsFreeEnabled: Boolean = true,
     onToggleHandsFree: (Boolean) -> Unit = {},
     voiceInteractionPipeline: VoiceInteractionPipeline?,
@@ -2369,15 +2520,16 @@ private fun VoiceDialogueDialog(
                     }
                 )
 
-                SarahVoiceWaveformCanvas(
-                    isListening = voiceState.isListening,
-                    isProcessing = voiceState.isProcessing || isGenerating || speechSnapshot.isSpeaking,
-                    rmsDb = voiceState.rmsDb,
-                    phase = voiceState.phase,
+                VoiceWaveformOverlay(
+                    visible = true,
+                    voiceState = voiceState,
+                    atmosphere = atmosphere,
                     contextMode = voicePersonalityProfile.contextMode,
                     voiceProfile = voicePersonalityProfile,
-                    compact = false,
-                    canvasHeight = 24.dp,
+                    overrideRmsDb = overrideRmsDb,
+                    isSpeaking = speechSnapshot.isSpeaking,
+                    embeddedInDialog = true,
+                    canvasHeight = 44.dp,
                     modifier = Modifier.fillMaxWidth()
                 )
 

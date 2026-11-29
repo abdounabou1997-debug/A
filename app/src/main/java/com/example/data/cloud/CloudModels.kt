@@ -168,3 +168,22 @@ data class CloudControllerProfileDoc(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@IgnoreExtraProperties
+data class CloudCommandShortcutDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val triggerPhrase: String = "",
+    val aliasesCsv: String = "",
+    val category: String = "ASSISTIVE_VOICE",
+    val description: String = "",
+    val stepsJson: String = "[]",
+    val enabled: Boolean = true,
+    val runCount: Long = 0L,
+    val lastRunAtMs: Long = 0L,
+    val deviceId: String = "android_local",
+    val clientUpdatedAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

@@ -9,8 +9,10 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.headtracking.HeadTrackingConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.sarahDataStore: DataStore<Preferences> by preferencesDataStore(name = "sarah_security_prefs")
 
@@ -62,7 +64,8 @@ data class SarahSettingsState(
     val sassLevel: Int = 2,
     val persistedStageJson: String = "",
     val cloudConsentAccepted: Boolean = false,
-    val cloudMemoryLevel: CloudMemoryLevel = CloudMemoryLevel.NONE
+    val cloudMemoryLevel: CloudMemoryLevel = CloudMemoryLevel.NONE,
+    val headTrackingConfig: HeadTrackingConfig = HeadTrackingConfig()
 )
 
 class SarahPreferences(private val context: Context) {
@@ -98,6 +101,7 @@ class SarahPreferences(private val context: Context) {
         val PERSISTED_STAGE_JSON = stringPreferencesKey("persisted_stage_json")
         val CLOUD_CONSENT_ACCEPTED = booleanPreferencesKey("cloud_consent_accepted")
         val CLOUD_MEMORY_LEVEL = stringPreferencesKey("cloud_memory_level")
+        val HEAD_TRACKING_CONFIG_JSON = stringPreferencesKey("head_tracking_config_json")
     }
 
     val settingsFlow: Flow<SarahSettingsState> = context.sarahDataStore.data.map { prefs ->
@@ -140,7 +144,8 @@ class SarahPreferences(private val context: Context) {
             sassLevel = (prefs[Keys.SASS_LEVEL] ?: 2).coerceIn(0, 3),
             persistedStageJson = prefs[Keys.PERSISTED_STAGE_JSON].orEmpty(),
             cloudConsentAccepted = prefs[Keys.CLOUD_CONSENT_ACCEPTED] ?: false,
-            cloudMemoryLevel = cloudMemoryLevel
+            cloudMemoryLevel = cloudMemoryLevel,
+            headTrackingConfig = decodeHeadTrackingConfig(prefs[Keys.HEAD_TRACKING_CONFIG_JSON])
         )
     }
 
@@ -322,7 +327,63 @@ class SarahPreferences(private val context: Context) {
         }
     }
 
+    suspend fun saveHeadTrackingConfig(config: HeadTrackingConfig) {
+        val clean = config.clamped()
+        val encoded = JSONObject().apply {
+            put("enabled", clean.enabled)
+            put("sensitivityX", clean.sensitivityX.toDouble())
+            put("sensitivityY", clean.sensitivityY.toDouble())
+            put("deadzoneDeg", clean.deadzoneDeg.toDouble())
+            put("smoothingAlpha", clean.smoothingAlpha.toDouble())
+            put("dwellClickEnabled", clean.dwellClickEnabled)
+            put("dwellTimeMs", clean.dwellTimeMs)
+            put("dwellRadiusPx", clean.dwellRadiusPx.toDouble())
+            put("blinkClickEnabled", clean.blinkClickEnabled)
+            put("winkBackEnabled", clean.winkBackEnabled)
+            put("smileVoiceEnabled", clean.smileVoiceEnabled)
+            put("headTiltScrollEnabled", clean.headTiltScrollEnabled)
+            put("eyesClosedPauseEnabled", clean.eyesClosedPauseEnabled)
+            put("invertX", clean.invertX)
+            put("invertY", clean.invertY)
+            put("calYaw", clean.calibratedCenterYawDeg.toDouble())
+            put("calPitch", clean.calibratedCenterPitchDeg.toDouble())
+            put("calGazeX", clean.calibratedGazeOffsetX.toDouble())
+            put("calGazeY", clean.calibratedGazeOffsetY.toDouble())
+        }.toString()
+        context.sarahDataStore.edit { prefs ->
+            prefs[Keys.HEAD_TRACKING_CONFIG_JSON] = encoded
+        }
+    }
+
     companion object {
+        internal fun decodeHeadTrackingConfig(raw: String?): HeadTrackingConfig {
+            if (raw.isNullOrBlank()) return HeadTrackingConfig()
+            return runCatching {
+                val obj = JSONObject(raw)
+                HeadTrackingConfig(
+                    enabled = obj.optBoolean("enabled", false),
+                    sensitivityX = obj.optDouble("sensitivityX", 1.45).toFloat(),
+                    sensitivityY = obj.optDouble("sensitivityY", 1.45).toFloat(),
+                    deadzoneDeg = obj.optDouble("deadzoneDeg", 2.6).toFloat(),
+                    smoothingAlpha = obj.optDouble("smoothingAlpha", 0.32).toFloat(),
+                    dwellClickEnabled = obj.optBoolean("dwellClickEnabled", true),
+                    dwellTimeMs = obj.optLong("dwellTimeMs", 1100L),
+                    dwellRadiusPx = obj.optDouble("dwellRadiusPx", 42.0).toFloat(),
+                    blinkClickEnabled = obj.optBoolean("blinkClickEnabled", true),
+                    winkBackEnabled = obj.optBoolean("winkBackEnabled", true),
+                    smileVoiceEnabled = obj.optBoolean("smileVoiceEnabled", false),
+                    headTiltScrollEnabled = obj.optBoolean("headTiltScrollEnabled", true),
+                    eyesClosedPauseEnabled = obj.optBoolean("eyesClosedPauseEnabled", true),
+                    invertX = obj.optBoolean("invertX", false),
+                    invertY = obj.optBoolean("invertY", false),
+                    calibratedCenterYawDeg = obj.optDouble("calYaw", 0.0).toFloat(),
+                    calibratedCenterPitchDeg = obj.optDouble("calPitch", 0.0).toFloat(),
+                    calibratedGazeOffsetX = obj.optDouble("calGazeX", 0.0).toFloat(),
+                    calibratedGazeOffsetY = obj.optDouble("calGazeY", 0.0).toFloat()
+                ).clamped()
+            }.getOrDefault(HeadTrackingConfig())
+        }
+
         internal fun normalizeOwnerRepo(raw: String): String? {
             val cleaned = raw.trim()
                 .removePrefix("https://github.com/")
