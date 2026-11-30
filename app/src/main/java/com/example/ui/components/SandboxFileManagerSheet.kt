@@ -236,11 +236,9 @@ fun SandboxFileManagerDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (selectedFile != null) {
-                                    "${selectedFile!!.formatBadge} • ${SarahFileStudio.formatBytes(selectedFile!!.sizeBytes)}"
-                                } else {
-                                    "/sarah_files • ${files.size} local document(s)"
-                                },
+                                text = selectedFile?.let { file ->
+                                    "${file.formatBadge} • ${SarahFileStudio.formatBytes(file.sizeBytes)}"
+                                } ?: "/sarah_files • ${files.size} local document(s)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = atmosphere.accentSecondary
                             )

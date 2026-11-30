@@ -948,7 +948,7 @@ private fun LiveWebWorkspaceTab(
             val candidate = queryOrUrl.trim()
             when {
                 WebResearchTool.looksLikeUrl(candidate) -> WebResearchTool.normalizeWebUrl(candidate)
-                !state.lastResult?.sourceUrl.isNullOrBlank() -> state.lastResult!!.sourceUrl
+                !state.lastResult?.sourceUrl.isNullOrBlank() -> state.lastResult?.sourceUrl.orEmpty()
                 candidate.isNotBlank() ->
                     "https://en.wikipedia.org/wiki/Special:Search?search=" +
                         Uri.encode(candidate)
