@@ -38,6 +38,9 @@ Android Kotlin + Jetpack Compose personal AI assistant built around a **Google-a
      --tests "com.example.integrations.*" \
      --tests "com.example.data.local.*" \
      --tests "com.example.data.sync.*" \
+     --tests "com.example.appscli.*" \
+     --tests "com.example.headtracking.*" \
+     --tests "com.example.shortcuts.*" \
      --tests "com.example.Example*"
    ```
 3. Build Debug APK:

@@ -10,9 +10,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -63,6 +68,9 @@ jobs:
           --tests "com.example.integrations.*"
           --tests "com.example.data.local.*"
           --tests "com.example.data.sync.*"
+          --tests "com.example.appscli.*"
+          --tests "com.example.headtracking.*"
+          --tests "com.example.shortcuts.*"
           --tests "com.example.Example*"
 
       - name: Build Debug APK
