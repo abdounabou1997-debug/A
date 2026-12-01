@@ -30,7 +30,7 @@ Android Kotlin + Jetpack Compose personal AI assistant built around a **Google-a
    ```
 2. Run local JVM & Robolectric tests:
    ```bash
-   gradle :app:testDebugUnitTest \
+   ./gradlew :app:testDebugUnitTest \
      --tests "com.example.ai.*" \
      --tests "com.example.ui.*" \
      --tests "com.example.controller.*" \
@@ -45,6 +45,6 @@ Android Kotlin + Jetpack Compose personal AI assistant built around a **Google-a
    ```
 3. Build Debug APK:
    ```bash
-   gradle :app:assembleDebug
+   ./gradlew :app:assembleDebug
    ```
    Output: `app/build/outputs/apk/debug/app-debug.apk`.
