@@ -92,6 +92,12 @@ jobs:
           set -o pipefail
           gradle :app:assembleDebug 2>&1 | tee gradle-build.log
 
+      - name: Compile release variant (catches release-only breakage)
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:compileReleaseKotlin 2>&1 | tee gradle-release.log
+
       - name: Surface failures as annotations
         if: failure()
         shell: bash
@@ -114,7 +120,7 @@ jobs:
                               print(f"::error title=Test failed: {name}::{esc(head + chr(10) + (el.text or '')[:700])}")
                           summary.append(f"- `{name}`: {head[:200]}")
 
-          for log in ("gradle-test.log", "gradle-build.log"):
+          for log in ("gradle-test.log", "gradle-build.log", "gradle-release.log"):
               if not os.path.exists(log):
                   continue
               text = open(log, errors="replace").read()
