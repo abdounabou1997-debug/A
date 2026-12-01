@@ -98,11 +98,20 @@ jobs:
           set -o pipefail
           gradle :app:assembleDebug 2>&1 | tee gradle-build.log
 
-      - name: Compile release variant (catches release-only breakage)
+      - name: Build minified release APK (R8 + resource shrinking)
         shell: bash
+        env:
+          # Throwaway key, regenerated on every run: it only lets Gradle package the release variant.
+          # Never distribute this APK; a real release is signed with your own upload key.
+          KEYSTORE_PATH: ${{ runner.temp }}/ci-release.jks
+          STORE_PASSWORD: ci-throwaway
+          KEY_PASSWORD: ci-throwaway
         run: |
           set -o pipefail
-          gradle :app:compileReleaseKotlin 2>&1 | tee gradle-release.log
+          keytool -genkeypair -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" \
+            -keypass "$KEY_PASSWORD" -alias upload -keyalg RSA -keysize 2048 -validity 10 \
+            -dname "CN=Sarah CI throwaway,O=CI,C=US"
+          gradle :app:assembleRelease 2>&1 | tee gradle-release.log
 
       - name: Surface failures as annotations
         if: failure()
@@ -136,8 +145,14 @@ jobs:
                   summary.append(f"- compile: `{l[:200]}`")
               m = re.search(r"\* What went wrong:\n(.*?)\n\n", text, re.S)
               if m:
-                  print(f"::error title=Gradle: what went wrong ({log})::{esc(m.group(1)[:700])}")
+                  print(f"::error title=Gradle: what went wrong ({log})::{esc(m.group(1)[:1500])}")
                   summary.append(f"- gradle: {m.group(1)[:200]}")
+
+          missing = "app/build/outputs/mapping/release/missing_rules.txt"
+          if os.path.exists(missing):
+              rules = open(missing, errors="replace").read()
+              print(f"::error title=R8 missing_rules.txt::{esc(rules[:3000])}")
+              summary.append("- R8 reported missing classes (see annotation: suggested -dontwarn rules)")
 
           out = os.environ.get("GITHUB_STEP_SUMMARY")
           if out and summary:
@@ -151,6 +166,15 @@ jobs:
           name: sarah-ai-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Upload minified release APK and R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: sarah-ai-release-apk-ci-signed
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
 
       - name: Upload unit test reports
         if: always()
