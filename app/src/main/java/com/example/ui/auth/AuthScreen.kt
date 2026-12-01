@@ -455,6 +455,13 @@ fun AuthScreen(
                         }
                     }
                 }
+
+                EmailAuthSection(
+                    enabled = !isLoading,
+                    onBusyChange = { isLoading = it },
+                    onError = { errorMessage = it },
+                    onAuthSuccess = onAuthSuccess
+                )
             }
         }
     }

@@ -67,7 +67,10 @@ class NoUngatedNetworkTest {
     @Test
     fun noExternalCdnLinksOrForbiddenAuthMethodsInMainSourcesOrAssets() {
         val mainDir = resolveMainRoot()
-        val forbiddenRegex = Regex("""cdn\.jsdelivr\.net|signInAnonymously\s*\(|signInWithEmailAndPassword\s*\(""")
+        // Anonymous sign-in stays forbidden (guest mode is intentionally omitted). Email/password was
+        // allowed on request (see EmailAuth.kt); it needs the Email/Password provider enabled in
+        // Firebase Authentication.
+        val forbiddenRegex = Regex("""cdn\.jsdelivr\.net|signInAnonymously\s*\(""")
         val violations = mutableListOf<String>()
 
         mainDir.walkTopDown()
@@ -81,7 +84,7 @@ class NoUngatedNetworkTest {
             }
 
         assertTrue(
-            "Forbidden CDN or unprovisioned auth calls detected:\n${violations.joinToString("\n")}",
+            "Forbidden CDN or anonymous-auth calls detected:\n${violations.joinToString("\n")}",
             violations.isEmpty()
         )
     }

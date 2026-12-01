@@ -175,6 +175,7 @@ fun AppNavigation(
                 MainSarahWorkspace(
                     currentUserId = activeUid,
                     userEmail = user.email,
+                    userEmailVerified = user.isEmailVerified,
                     userDisplayName = user.displayName,
                     launchRequest = launchRequest,
                     onConsumeLaunchRequest = onConsumeLaunchRequest
@@ -188,6 +189,7 @@ fun AppNavigation(
 private fun MainSarahWorkspace(
     currentUserId: String,
     userEmail: String?,
+    userEmailVerified: Boolean = false,
     userDisplayName: String? = null,
     launchRequest: IncomingLaunchRequest? = null,
     onConsumeLaunchRequest: () -> Unit = {}
@@ -196,7 +198,9 @@ private fun MainSarahWorkspace(
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-    val isOwnerAdmin = remember(userEmail) { AdminAccessPolicy.isOwnerAdmin(userEmail) }
+    val isOwnerAdmin = remember(userEmail, userEmailVerified) {
+        AdminAccessPolicy.isOwnerAdmin(userEmail, userEmailVerified)
+    }
 
     val viewModel: SarahViewModel = viewModel(
         key = currentUserId,
