@@ -10,22 +10,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
@@ -48,25 +53,97 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Provide google-services.json (optional)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::warning::No app/google-services.json (secret GOOGLE_SERVICES_JSON_BASE64 not set): the APK builds, but Google sign-in will be unavailable."
+          fi
+
       - name: Verify specialization dataset generator
         run: |
           python3 tools/specialize/build_dataset.py --out /tmp/sarah_ds_ci --variations 2
           rm -rf /tmp/sarah_ds_ci
 
+      - name: Cache Robolectric Android jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
       - name: Run unit and Robolectric tests
-        run: >
-          gradle :app:testDebugUnitTest
-          --tests "com.example.ai.*"
-          --tests "com.example.ui.*"
-          --tests "com.example.controller.*"
-          --tests "com.example.core.*"
-          --tests "com.example.integrations.*"
-          --tests "com.example.data.local.*"
-          --tests "com.example.data.sync.*"
-          --tests "com.example.Example*"
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.ai.*" \
+            --tests "com.example.ui.*" \
+            --tests "com.example.controller.*" \
+            --tests "com.example.core.*" \
+            --tests "com.example.integrations.*" \
+            --tests "com.example.data.local.*" \
+            --tests "com.example.data.sync.*" \
+            --tests "com.example.appscli.*" \
+            --tests "com.example.headtracking.*" \
+            --tests "com.example.shortcuts.*" \
+            --tests "com.example.Example*" 2>&1 | tee gradle-test.log
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug 2>&1 | tee gradle-build.log
+
+      - name: Compile release variant (catches release-only breakage)
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:compileReleaseKotlin 2>&1 | tee gradle-release.log
+
+      - name: Surface failures as annotations
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, xml.etree.ElementTree as ET
+
+          def esc(text):
+              return text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+
+          summary, shown = [], 0
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  for tag in ("failure", "error"):
+                      for el in case.findall(tag):
+                          name = f'{case.get("classname")}.{case.get("name")}'
+                          head = (el.get("message") or "")[:300]
+                          if shown < 8:
+                              shown += 1
+                              print(f"::error title=Test failed: {name}::{esc(head + chr(10) + (el.text or '')[:700])}")
+                          summary.append(f"- `{name}`: {head[:200]}")
+
+          for log in ("gradle-test.log", "gradle-build.log", "gradle-release.log"):
+              if not os.path.exists(log):
+                  continue
+              text = open(log, errors="replace").read()
+              errs = [l for l in text.splitlines() if l.startswith("e: ")]
+              for l in errs[:8]:
+                  print(f"::error title=Kotlin compile error ({log})::{esc(l[:500])}")
+                  summary.append(f"- compile: `{l[:200]}`")
+              m = re.search(r"\* What went wrong:\n(.*?)\n\n", text, re.S)
+              if m:
+                  print(f"::error title=Gradle: what went wrong ({log})::{esc(m.group(1)[:700])}")
+                  summary.append(f"- gradle: {m.group(1)[:200]}")
+
+          out = os.environ.get("GITHUB_STEP_SUMMARY")
+          if out and summary:
+              with open(out, "a") as fh:
+                  fh.write("## Failures\n" + "\n".join(summary) + "\n")
+          PY
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

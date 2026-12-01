@@ -23,3 +23,6 @@ my-upload-key.jks
 /native-prebuilt
 /tools/specialize/out
 /tools/specialize/checkpoints
+
+# Firebase client config (provided locally or via the GOOGLE_SERVICES_JSON_BASE64 CI secret)
+app/google-services.json

@@ -939,7 +939,7 @@ class SarahCognitiveOrchestrator(
         val rawProsodyReply: String
         val cleanVisibleReply: String
         if (!geminiReply.isNullOrBlank()) {
-            rawProsodyReply = geminiReply!!
+            rawProsodyReply = geminiReply.orEmpty()
             cleanVisibleReply = com.example.ai.v2.ProsodyPlanParser.stripMarkers(rawProsodyReply)
             traces.add("Gemini ${usedCloudModel ?: com.example.ai.v2.SarahGeminiHybridBrain.MODEL_FAST}")
             traces.add("Clarity: ${activeClarityMode.shortBadge}")
@@ -997,7 +997,7 @@ class SarahCognitiveOrchestrator(
             if (settings.localOnlyMode) {
                 traces.add("0B Local On-Device")
             } else if (!cloudFailureNote.isNullOrBlank()) {
-                traces.add("Cloud note: ${cloudFailureNote!!.take(38)}")
+                traces.add("Cloud note: ${cloudFailureNote.orEmpty().take(38)}")
             }
         }
 

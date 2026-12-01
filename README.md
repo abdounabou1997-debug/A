@@ -8,7 +8,7 @@ Android Kotlin + Jetpack Compose personal AI assistant built around a **Google-a
 - **Gradle**: `9.3.1` (`gradle/wrapper/gradle-wrapper.properties`)
 - **Kotlin**: `2.2.10` (`gradle/libs.versions.toml`)
 - **Compile / Target SDK**: `36` (`minSdk = 24`)
-- **JDK**: `17+`
+- **JDK**: `21` (Robolectric's Android SDK 36 tests refuse to run on Java 17)
 
 ## Repository Layout
 
@@ -30,7 +30,7 @@ Android Kotlin + Jetpack Compose personal AI assistant built around a **Google-a
    ```
 2. Run local JVM & Robolectric tests:
    ```bash
-   gradle :app:testDebugUnitTest \
+   ./gradlew :app:testDebugUnitTest \
      --tests "com.example.ai.*" \
      --tests "com.example.ui.*" \
      --tests "com.example.controller.*" \
@@ -38,10 +38,13 @@ Android Kotlin + Jetpack Compose personal AI assistant built around a **Google-a
      --tests "com.example.integrations.*" \
      --tests "com.example.data.local.*" \
      --tests "com.example.data.sync.*" \
+     --tests "com.example.appscli.*" \
+     --tests "com.example.headtracking.*" \
+     --tests "com.example.shortcuts.*" \
      --tests "com.example.Example*"
    ```
 3. Build Debug APK:
    ```bash
-   gradle :app:assembleDebug
+   ./gradlew :app:assembleDebug
    ```
    Output: `app/build/outputs/apk/debug/app-debug.apk`.

@@ -120,7 +120,7 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.webkit)
   implementation(libs.kotlinx.serialization.json)
