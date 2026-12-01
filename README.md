@@ -8,7 +8,7 @@ Android Kotlin + Jetpack Compose personal AI assistant built around a **Google-a
 - **Gradle**: `9.3.1` (`gradle/wrapper/gradle-wrapper.properties`)
 - **Kotlin**: `2.2.10` (`gradle/libs.versions.toml`)
 - **Compile / Target SDK**: `36` (`minSdk = 24`)
-- **JDK**: `17+`
+- **JDK**: `21` (Robolectric's Android SDK 36 tests refuse to run on Java 17)
 
 ## Repository Layout
 
