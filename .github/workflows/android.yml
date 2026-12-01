@@ -59,22 +59,68 @@ jobs:
           rm -rf /tmp/sarah_ds_ci
 
       - name: Run unit and Robolectric tests
-        run: >
-          gradle :app:testDebugUnitTest
-          --tests "com.example.ai.*"
-          --tests "com.example.ui.*"
-          --tests "com.example.controller.*"
-          --tests "com.example.core.*"
-          --tests "com.example.integrations.*"
-          --tests "com.example.data.local.*"
-          --tests "com.example.data.sync.*"
-          --tests "com.example.appscli.*"
-          --tests "com.example.headtracking.*"
-          --tests "com.example.shortcuts.*"
-          --tests "com.example.Example*"
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.ai.*" \
+            --tests "com.example.ui.*" \
+            --tests "com.example.controller.*" \
+            --tests "com.example.core.*" \
+            --tests "com.example.integrations.*" \
+            --tests "com.example.data.local.*" \
+            --tests "com.example.data.sync.*" \
+            --tests "com.example.appscli.*" \
+            --tests "com.example.headtracking.*" \
+            --tests "com.example.shortcuts.*" \
+            --tests "com.example.Example*" 2>&1 | tee gradle-test.log
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug 2>&1 | tee gradle-build.log
+
+      - name: Surface failures as annotations
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, xml.etree.ElementTree as ET
+
+          def esc(text):
+              return text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+
+          summary, shown = [], 0
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  for tag in ("failure", "error"):
+                      for el in case.findall(tag):
+                          name = f'{case.get("classname")}.{case.get("name")}'
+                          head = (el.get("message") or "")[:300]
+                          if shown < 8:
+                              shown += 1
+                              print(f"::error title=Test failed: {name}::{esc(head + chr(10) + (el.text or '')[:700])}")
+                          summary.append(f"- `{name}`: {head[:200]}")
+
+          for log in ("gradle-test.log", "gradle-build.log"):
+              if not os.path.exists(log):
+                  continue
+              text = open(log, errors="replace").read()
+              errs = [l for l in text.splitlines() if l.startswith("e: ")]
+              for l in errs[:8]:
+                  print(f"::error title=Kotlin compile error ({log})::{esc(l[:500])}")
+                  summary.append(f"- compile: `{l[:200]}`")
+              m = re.search(r"\* What went wrong:\n(.*?)\n\n", text, re.S)
+              if m:
+                  print(f"::error title=Gradle: what went wrong ({log})::{esc(m.group(1)[:700])}")
+                  summary.append(f"- gradle: {m.group(1)[:200]}")
+
+          out = os.environ.get("GITHUB_STEP_SUMMARY")
+          if out and summary:
+              with open(out, "a") as fh:
+                  fh.write("## Failures\n" + "\n".join(summary) + "\n")
+          PY
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
