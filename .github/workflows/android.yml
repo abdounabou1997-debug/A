@@ -53,6 +53,17 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Provide google-services.json (optional)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::warning::No app/google-services.json (secret GOOGLE_SERVICES_JSON_BASE64 not set): the APK builds, but Google sign-in will be unavailable."
+          fi
+
       - name: Verify specialization dataset generator
         run: |
           python3 tools/specialize/build_dataset.py --out /tmp/sarah_ds_ci --variations 2
