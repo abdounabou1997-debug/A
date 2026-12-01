@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Looked up by name via Resources.getIdentifier (GoogleSignInHelper, AppCheckInit, FirebaseSetupCheck). -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@string/default_web_client_id,@string/recaptcha_site_key,@string/firestore_database_id" />

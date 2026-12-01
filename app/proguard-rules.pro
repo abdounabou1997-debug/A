@@ -1,21 +1,16 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Sarah release (R8) rules. Library consumer rules (Firebase, Room, Retrofit, Moshi codegen,
+# kotlinx.serialization, ML Kit, CameraX, WorkManager) are applied automatically; only app-specific
+# reflection needs rules here.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Firestore maps documents to these classes by reflection (toObject / set), so their names,
+# fields and no-arg constructors must survive shrinking and renaming.
+-keep class com.example.data.cloud.Cloud*Doc { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Reflection-based Moshi fallback (KotlinJsonAdapterFactory in GitHubService) reads Kotlin metadata.
+-keep class kotlin.Metadata { *; }
+
+# Keep readable stack traces (map them back with mapping.txt, uploaded by CI).
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
