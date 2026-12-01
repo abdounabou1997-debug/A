@@ -14,7 +14,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.controller.DualShock4ControllerHub
 import com.example.core.security.configureAppCheck
+import com.example.core.system.FirebaseSetupCheck
 import com.example.ui.AppNavigation
+import com.example.ui.screens.FirebaseSetupScreen
 import com.example.ui.theme.SarahTheme
 
 data class IncomingLaunchRequest(
@@ -34,13 +36,20 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
 
         pendingLaunchRequest = parseLaunchIntent(intent)
+        // Without a default FirebaseApp (no google-services.json at build time) AppNavigation would
+        // crash on its first frame, so explain the problem instead of launching into it.
+        val firebaseSetup = FirebaseSetupCheck.inspect(this)
         enableEdgeToEdge()
         setContent {
             SarahTheme {
-                AppNavigation(
-                    launchRequest = pendingLaunchRequest,
-                    onConsumeLaunchRequest = { pendingLaunchRequest = null }
-                )
+                if (firebaseSetup.firebaseReady) {
+                    AppNavigation(
+                        launchRequest = pendingLaunchRequest,
+                        onConsumeLaunchRequest = { pendingLaunchRequest = null }
+                    )
+                } else {
+                    FirebaseSetupScreen(report = firebaseSetup)
+                }
             }
         }
     }
