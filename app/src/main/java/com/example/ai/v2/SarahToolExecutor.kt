@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.provider.Settings
 import java.util.Calendar
 import java.util.Locale
@@ -133,6 +135,57 @@ object SarahToolExecutor {
                 }
             }
 
+            "navigate" -> {
+                val destination = EverydayToolHelpers.singleLine(call.args["destination"])
+                if (destination.isEmpty()) {
+                    ToolExecutionOutcome(summary = "I need a destination to open directions.")
+                } else {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(destination))).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ToolExecutionOutcome(
+                        summary = "Opening maps for $destination. Pick driving, walking or transit there.",
+                        androidIntent = intent
+                    )
+                }
+            }
+
+            "compose_email" -> {
+                val recipients = EverydayToolHelpers.parseEmailAddresses(call.args["to"])
+                if (recipients.isEmpty()) {
+                    ToolExecutionOutcome(summary = "I couldn't find a valid email address in '${call.args["to"].orEmpty()}', so I didn't draft anything.")
+                } else {
+                    val subject = EverydayToolHelpers.singleLine(call.args["subject"])
+                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+                        putExtra(Intent.EXTRA_EMAIL, recipients.toTypedArray())
+                        putExtra(Intent.EXTRA_SUBJECT, subject)
+                        putExtra(Intent.EXTRA_TEXT, call.args["body"].orEmpty())
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ToolExecutionOutcome(
+                        summary = "Drafted an email to ${recipients.joinToString(", ")} in your mail app. Review it and press send yourself.",
+                        androidIntent = intent
+                    )
+                }
+            }
+
+            "open_url" -> {
+                val url = EverydayToolHelpers.safeHttpUrl(call.args["url"])
+                if (url == null) {
+                    ToolExecutionOutcome(summary = "I only open http and https links, and '${call.args["url"].orEmpty()}' isn't one.")
+                } else {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ToolExecutionOutcome(summary = "Opening $url in your browser.", androidIntent = intent)
+                }
+            }
+
+            "flashlight" -> {
+                val on = call.args["enabled"].equals("true", ignoreCase = true)
+                ToolExecutionOutcome(summary = setTorch(context, on))
+            }
+
             "share_text" -> {
                 val text = call.args["text"].orEmpty()
                 val intent = Intent(Intent.ACTION_SEND).apply {
@@ -181,6 +234,23 @@ object SarahToolExecutor {
 
             else -> ToolExecutionOutcome(summary = "Executed ${call.tool.name}.")
         }
+    }
+
+    private fun setTorch(context: Context, on: Boolean): String = try {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        val cameraId = manager?.cameraIdList?.firstOrNull { id ->
+            val chars = manager.getCameraCharacteristics(id)
+            chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }
+        if (manager == null || cameraId == null) {
+            "This phone doesn't report a flashlight I can control."
+        } else {
+            manager.setTorchMode(cameraId, on)
+            if (on) "Flashlight on." else "Flashlight off."
+        }
+    } catch (e: Exception) {
+        "I couldn't switch the flashlight: ${e.message ?: "the camera is busy"}."
     }
 
     internal fun parseTimeOfDay(raw: String): Pair<Int, Int> {

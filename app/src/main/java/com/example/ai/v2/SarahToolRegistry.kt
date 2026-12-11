@@ -63,7 +63,11 @@ object SarahToolRegistry {
         RegisteredTool("apps_control", ToolPermissionTier.TIER_B_CONFIRM, listOf("subcommand", "pkg"), listOf("action", "extras", "confirm"), SceneType.CONFIRM, "Launch an installed app or run typed view/share/send intent"),
         RegisteredTool("screen_inspect", ToolPermissionTier.TIER_A_AUTO, emptyList(), listOf("format"), SceneType.TERMINAL, "Read current non-sensitive screen UI tree via Accessibility"),
         RegisteredTool("screen_interact", ToolPermissionTier.TIER_B_CONFIRM, listOf("action"), listOf("target", "text", "direction", "confirm"), SceneType.CONFIRM, "Voice-assistive screen action (tap, type, scroll, back, home)"),
-        RegisteredTool("notifications_cli", ToolPermissionTier.TIER_A_AUTO, listOf("subcommand"), listOf("id", "confirm"), SceneType.TERMINAL, "List or open active notifications via NotificationListener")
+        RegisteredTool("notifications_cli", ToolPermissionTier.TIER_A_AUTO, listOf("subcommand"), listOf("id", "confirm"), SceneType.TERMINAL, "List or open active notifications via NotificationListener"),
+        RegisteredTool("navigate", ToolPermissionTier.TIER_B_CONFIRM, listOf("destination"), emptyList(), SceneType.CONFIRM, "Open maps with directions to a place"),
+        RegisteredTool("compose_email", ToolPermissionTier.TIER_B_CONFIRM, listOf("to", "subject"), listOf("body"), SceneType.COMPOSE, "Draft an email in your mail app; you press send"),
+        RegisteredTool("open_url", ToolPermissionTier.TIER_B_CONFIRM, listOf("url"), emptyList(), SceneType.CONFIRM, "Open an http(s) link in the browser"),
+        RegisteredTool("flashlight", ToolPermissionTier.TIER_A_AUTO, listOf("enabled"), emptyList(), SceneType.ORB, "Turn the phone torch on or off")
     )
 
     private val byName: Map<String, RegisteredTool> = registeredTools.associateBy { it.name }
