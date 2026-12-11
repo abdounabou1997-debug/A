@@ -87,8 +87,12 @@ object SarahToolExecutor {
 
             "create_event", "calendar_event" -> {
                 val title = call.args["title"] ?: "Sarah Focus Event"
-                val startMs = System.currentTimeMillis() + 30 * 60_000L
-                val endMs = startMs + 45 * 60_000L
+                val now = System.currentTimeMillis()
+                val whenText = call.args["when"].orEmpty().trim()
+                val parsedStart = EventTimeParser.parseStartMillis(whenText, now)
+                val startMs = parsedStart ?: (now + 30 * 60_000L)
+                val durationMinutes = EventTimeParser.parseDurationMinutes(call.args["duration"]) ?: 45
+                val endMs = startMs + durationMinutes * 60_000L
                 val intent = Intent(Intent.ACTION_INSERT).apply {
                     data = CalendarContract.Events.CONTENT_URI
                     putExtra(CalendarContract.Events.TITLE, title)
@@ -99,8 +103,14 @@ object SarahToolExecutor {
                     }
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                val startLabel = java.text.SimpleDateFormat("EEE d MMM, HH:mm", Locale.US).format(java.util.Date(startMs))
                 ToolExecutionOutcome(
-                    summary = "Prepared Calendar event '$title' for confirmation in your Calendar app.",
+                    summary = if (parsedStart != null) {
+                        "Prepared Calendar event '$title' for $startLabel (${durationMinutes} min) for confirmation in your Calendar app."
+                    } else {
+                        "Prepared Calendar event '$title', but I couldn't read the time '$whenText', " +
+                            "so it starts $startLabel. Adjust the date and time in your Calendar app."
+                    },
                     androidIntent = intent
                 )
             }
