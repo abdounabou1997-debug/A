@@ -173,7 +173,21 @@ class ToolRegistryContractTest {
     }
 
     @Test
+    fun linuxBuildTools_dispatchNeedsConfirmation_statusIsReadOnly() {
+        assertEquals(ToolPermissionTier.TIER_B_CONFIRM, SarahToolRegistry.find("github_build")!!.tier)
+        assertEquals(ToolPermissionTier.TIER_A_AUTO, SarahToolRegistry.find("github_runs")!!.tier)
+        val valid = SarahToolRegistry.validateJsonCall(
+            """{"tool":"github_build","args":{"repo":"octo/app","workflow":"android.yml","ref":"main"}}"""
+        )
+        assertTrue(valid is ToolValidationResult.Valid)
+        val missingWorkflow = SarahToolRegistry.validateJsonCall(
+            """{"tool":"github_build","args":{"repo":"octo/app"}}"""
+        )
+        assertTrue(missingWorkflow is ToolValidationResult.Invalid)
+    }
+
+    @Test
     fun schemaVersionWasBumpedForTheNewTools() {
-        assertEquals("2.1.0", SarahToolRegistry.SCHEMA_VERSION)
+        assertEquals("2.2.0", SarahToolRegistry.SCHEMA_VERSION)
     }
 }

@@ -12,8 +12,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
@@ -211,6 +213,23 @@ data class GitHubWorkflowRunsResponse(
     @Json(name = "workflow_runs") val workflowRuns: List<GitHubWorkflowRunDto> = emptyList()
 )
 
+@JsonClass(generateAdapter = true)
+data class GitHubDispatchRequest(val ref: String)
+
+@JsonClass(generateAdapter = true)
+data class GitHubArtifactDto(
+    val id: Long = 0L,
+    val name: String = "",
+    @Json(name = "size_in_bytes") val sizeInBytes: Long = 0L,
+    val expired: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubArtifactsResponse(
+    @Json(name = "total_count") val totalCount: Int = 0,
+    val artifacts: List<GitHubArtifactDto> = emptyList()
+)
+
 interface GitHubRestApi {
     @GET("user")
     suspend fun getAuthenticatedUser(
@@ -321,6 +340,23 @@ interface GitHubRestApi {
         @Path("repo") repo: String,
         @Query("per_page") perPage: Int = 8
     ): GitHubWorkflowRunsResponse
+
+    @POST("repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches")
+    suspend fun dispatchWorkflow(
+        @Header("Authorization") authHeader: String?,
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Path("workflow") workflow: String,
+        @Body body: GitHubDispatchRequest
+    ): retrofit2.Response<Unit>
+
+    @GET("repos/{owner}/{repo}/actions/runs/{runId}/artifacts")
+    suspend fun listRunArtifacts(
+        @Header("Authorization") authHeader: String?,
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Path("runId") runId: Long
+    ): GitHubArtifactsResponse
 }
 
 class GitHubService(
@@ -515,6 +551,46 @@ class GitHubService(
                 repo = repo.trim(),
                 ref = ref.trim()
             )
+        }
+    }
+
+    /** Starts a workflow_dispatch run on GitHub's Linux runners. Needs a token with Actions: write. */
+    suspend fun dispatchWorkflow(
+        owner: String,
+        repo: String,
+        workflow: String,
+        ref: String,
+        token: String?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = api.dispatchWorkflow(
+                authHeader = authHeader(token),
+                owner = owner.trim(),
+                repo = repo.trim(),
+                workflow = workflow.trim(),
+                body = GitHubDispatchRequest(ref.trim())
+            )
+            if (!response.isSuccessful) {
+                throw IllegalStateException(
+                    GitHubBuilds.explainDispatchFailure(response.code(), response.errorBody()?.string())
+                )
+            }
+        }
+    }
+
+    suspend fun listRunArtifacts(
+        owner: String,
+        repo: String,
+        runId: Long,
+        token: String? = null
+    ): Result<List<GitHubArtifactDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            api.listRunArtifacts(
+                authHeader = authHeader(token),
+                owner = owner.trim(),
+                repo = repo.trim(),
+                runId = runId
+            ).artifacts
         }
     }
 
