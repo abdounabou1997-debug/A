@@ -36,7 +36,7 @@ sealed interface ToolValidationResult {
  */
 object SarahToolRegistry {
 
-    const val SCHEMA_VERSION = "2.1.0"
+    const val SCHEMA_VERSION = "2.2.0"
 
     val registeredTools: List<RegisteredTool> = listOf(
         RegisteredTool("get_time", ToolPermissionTier.TIER_A_AUTO, emptyList(), emptyList(), SceneType.ORB, "Read current device clock"),
@@ -70,7 +70,10 @@ object SarahToolRegistry {
         RegisteredTool("open_url", ToolPermissionTier.TIER_B_CONFIRM, listOf("url"), emptyList(), SceneType.CONFIRM, "Open an http(s) link in the browser"),
         RegisteredTool("open_settings", ToolPermissionTier.TIER_B_CONFIRM, listOf("page"), emptyList(), SceneType.CONFIRM, "Open an Android settings page (wifi, bluetooth, display, sound, battery, location, ...)"),
         RegisteredTool("calculate", ToolPermissionTier.TIER_A_AUTO, listOf("expression"), emptyList(), SceneType.RESULT_CARD, "Evaluate arithmetic safely, e.g. 15% of 80 or sqrt(144)"),
-        RegisteredTool("convert_units", ToolPermissionTier.TIER_A_AUTO, listOf("value", "from", "to"), emptyList(), SceneType.RESULT_CARD, "Convert length, mass, volume, speed, data, time and temperature units")
+        RegisteredTool("convert_units", ToolPermissionTier.TIER_A_AUTO, listOf("value", "from", "to"), emptyList(), SceneType.RESULT_CARD, "Convert length, mass, volume, speed, data, time and temperature units"),
+        // Linux build environment (schema 2.2.0): GitHub-hosted Ubuntu runners, nothing runs on the phone.
+        RegisteredTool("github_build", ToolPermissionTier.TIER_B_CONFIRM, listOf("repo", "workflow"), listOf("ref"), SceneType.GITHUB, "Start a GitHub Actions build on a Linux runner (workflow_dispatch) for a repo you own"),
+        RegisteredTool("github_runs", ToolPermissionTier.TIER_A_AUTO, listOf("repo"), emptyList(), SceneType.GITHUB, "Show recent GitHub Actions builds and the artifacts of the latest finished one")
     )
 
     private val byName: Map<String, RegisteredTool> = registeredTools.associateBy { it.name }
@@ -188,7 +191,8 @@ object SarahToolRegistry {
                       "\"apps_discover\"" | "\"apps_control\"" | "\"screen_inspect\"" |
                       "\"screen_interact\"" | "\"notifications_cli\"" |
                       "\"navigate\"" | "\"compose_email\"" | "\"open_url\"" |
-                      "\"open_settings\"" | "\"calculate\"" | "\"convert_units\""
+                      "\"open_settings\"" | "\"calculate\"" | "\"convert_units\"" |
+                      "\"github_build\"" | "\"github_runs\""
         object ::= "{" ws (pair ("," ws pair)*)? ws "}"
         pair ::= string ws ":" ws value
         value ::= string | number | "true" | "false"

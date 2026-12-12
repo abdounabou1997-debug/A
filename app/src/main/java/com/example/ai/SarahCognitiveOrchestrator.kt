@@ -1221,6 +1221,18 @@ class SarahCognitiveOrchestrator(
             return outcome.humanText
         }
 
+        if (call.tool.name == "github_build" || call.tool.name == "github_runs") {
+            val ciText = executeGitHubCiTool(userId, call)
+            v2ActionLog.record(
+                lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                action = call.tool.name,
+                tier = call.tool.tier,
+                outcome = "EXECUTED"
+            )
+            sceneDirector.clearConfirmation()
+            return ciText
+        }
+
         val sysOutcome = com.example.ai.v2.SarahToolExecutor.executeSystemTool(context, call)
         val resultSummary = when (call.tool.name) {
             "set_alarm" -> {
@@ -1262,6 +1274,68 @@ class SarahCognitiveOrchestrator(
         )
         sceneDirector.clearConfirmation()
         return resultSummary
+    }
+
+    /**
+     * Linux builds via GitHub Actions: `github_build` dispatches a workflow on GitHub's Ubuntu runners and
+     * `github_runs` reports recent runs plus their artifacts. Nothing is executed on the phone.
+     */
+    private suspend fun executeGitHubCiTool(
+        userId: String,
+        call: com.example.ai.v2.ValidatedToolCall
+    ): String {
+        val settings = prefs.settingsFlow.first()
+        if (!settings.allowGithubAccess) {
+            recordAudit(userId, "GITHUB_DENIED", "SECURITY", "CI tool blocked by capability toggle", "DENIED", 2L)
+            return "GitHub access is switched off in Sarah's security settings."
+        }
+        if (settings.localOnlyMode || !isNetworkOnline()) {
+            return "I need an internet connection with Local-Only mode off to reach GitHub."
+        }
+        val repo = com.example.integrations.GitHubBuilds.parseRepo(call.args["repo"].orEmpty())
+            ?: return "That doesn't look like a GitHub repository. Use the form owner/name."
+        val token = SarahCryptoManager.decryptSecret(settings.encryptedGithubPat).ifBlank { null }
+            ?: return "I need your GitHub token first. Save it in the Workspace GitHub vault."
+
+        if (call.tool.name == "github_build") {
+            val workflow = call.args["workflow"].orEmpty().trim()
+            if (!com.example.integrations.GitHubBuilds.isSafeWorkflow(workflow)) {
+                return "The workflow must be a file name such as android.yml."
+            }
+            val requestedRef = call.args["ref"].orEmpty().trim()
+            val ref = requestedRef.ifEmpty {
+                gitHubService.getRepoMetadata(repo.owner, repo.repo, token).getOrNull()?.defaultBranch ?: "main"
+            }
+            if (!com.example.integrations.GitHubBuilds.isSafeRef(ref)) {
+                return "That branch name isn't valid."
+            }
+            val started = System.currentTimeMillis()
+            return gitHubService.dispatchWorkflow(repo.owner, repo.repo, workflow, ref, token).fold(
+                onSuccess = {
+                    recordAudit(
+                        userId, "GITHUB_BUILD_DISPATCH", "GITHUB",
+                        "${repo.slug} $workflow@$ref", "SUCCESS", System.currentTimeMillis() - started
+                    )
+                    "Started $workflow on ${repo.slug}@$ref on a Linux runner. Ask me for the build status in a few minutes."
+                },
+                onFailure = { err ->
+                    recordAudit(
+                        userId, "GITHUB_BUILD_ERR", "GITHUB",
+                        err.localizedMessage ?: "dispatch failed", "ERROR", System.currentTimeMillis() - started
+                    )
+                    err.localizedMessage ?: "I couldn't start the build."
+                }
+            )
+        }
+
+        val runs = gitHubService.listWorkflowRuns(repo.owner, repo.repo, perPage = 5, token = token)
+            .getOrElse { return "I couldn't read the builds: ${it.localizedMessage ?: "request failed"}" }
+        val latestFinished = runs.firstOrNull { it.status == "completed" }
+        val artifacts = latestFinished?.let {
+            gitHubService.listRunArtifacts(repo.owner, repo.repo, it.id, token).getOrDefault(emptyList())
+        }.orEmpty()
+        recordAudit(userId, "GITHUB_BUILD_STATUS", "GITHUB", "${repo.slug}: ${runs.size} runs", "SUCCESS", 40L)
+        return com.example.integrations.GitHubBuilds.describeRuns(repo, runs, latestFinished, artifacts)
     }
 
     private fun stripUntrustedDelimitersForDisplay(text: String): String {
