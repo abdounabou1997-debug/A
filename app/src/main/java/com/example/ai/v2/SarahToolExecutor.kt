@@ -179,6 +179,88 @@ object SarahToolExecutor {
                 )
             }
 
+            "navigate" -> {
+                val destination = call.args["destination"].orEmpty().trim()
+                val url = TaskLinks.navigationUrl(destination, call.args["mode"])
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ToolExecutionOutcome(
+                    summary = "Opening directions to $destination.",
+                    androidIntent = intent
+                )
+            }
+
+            "compose_email" -> {
+                val addresses = TaskLinks.parseEmailAddresses(call.args["to"].orEmpty())
+                if (addresses == null) {
+                    ToolExecutionOutcome(summary = "That doesn't look like a valid email address, so I didn't open a draft.")
+                } else {
+                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+                        putExtra(Intent.EXTRA_EMAIL, addresses.toTypedArray())
+                        call.args["subject"]?.let { putExtra(Intent.EXTRA_SUBJECT, it) }
+                        call.args["body"]?.let { putExtra(Intent.EXTRA_TEXT, it) }
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ToolExecutionOutcome(
+                        summary = "Prepared an email draft to ${addresses.joinToString(", ")} for your final tap.",
+                        androidIntent = intent
+                    )
+                }
+            }
+
+            "open_url" -> {
+                val url = TaskLinks.normalizeWebUrl(call.args["url"].orEmpty())
+                if (url == null) {
+                    ToolExecutionOutcome(summary = "I only open plain http(s) web links, so I didn't open that one.")
+                } else {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ToolExecutionOutcome(summary = "Opening $url.", androidIntent = intent)
+                }
+            }
+
+            "open_settings" -> {
+                val page = call.args["page"].orEmpty()
+                val action = TaskLinks.settingsAction(page)
+                if (action == null) {
+                    ToolExecutionOutcome(
+                        summary = "I can open these settings pages: ${TaskLinks.supportedSettingsPages.sorted().joinToString(", ")}."
+                    )
+                } else {
+                    val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    ToolExecutionOutcome(summary = "Opening ${page.trim()} settings.", androidIntent = intent)
+                }
+            }
+
+            "calculate" -> {
+                val expression = call.args["expression"].orEmpty()
+                val result = SafeCalculator.evaluate(expression)
+                ToolExecutionOutcome(
+                    summary = result.fold(
+                        onSuccess = { "${expression.trim()} = ${SafeCalculator.format(it)}" },
+                        onFailure = { "I couldn't calculate that: ${it.message}" }
+                    )
+                )
+            }
+
+            "convert_units" -> {
+                val value = call.args["value"].orEmpty().replace(',', '.').trim().toDoubleOrNull()
+                val from = call.args["from"].orEmpty()
+                val to = call.args["to"].orEmpty()
+                if (value == null) {
+                    ToolExecutionOutcome(summary = "I couldn't read '${call.args["value"]}' as a number.")
+                } else {
+                    ToolExecutionOutcome(
+                        summary = UnitConverter.convert(value, from, to).fold(
+                            onSuccess = { "${SafeCalculator.format(value)} ${from.trim()} = ${SafeCalculator.format(it)} ${to.trim()}" },
+                            onFailure = { "I couldn't convert that: ${it.message}" }
+                        )
+                    )
+                }
+            }
+
             else -> ToolExecutionOutcome(summary = "Executed ${call.tool.name}.")
         }
     }

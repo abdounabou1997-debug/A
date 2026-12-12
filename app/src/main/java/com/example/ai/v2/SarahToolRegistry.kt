@@ -36,7 +36,7 @@ sealed interface ToolValidationResult {
  */
 object SarahToolRegistry {
 
-    const val SCHEMA_VERSION = "2.0.0"
+    const val SCHEMA_VERSION = "2.1.0"
 
     val registeredTools: List<RegisteredTool> = listOf(
         RegisteredTool("get_time", ToolPermissionTier.TIER_A_AUTO, emptyList(), emptyList(), SceneType.ORB, "Read current device clock"),
@@ -63,7 +63,14 @@ object SarahToolRegistry {
         RegisteredTool("apps_control", ToolPermissionTier.TIER_B_CONFIRM, listOf("subcommand", "pkg"), listOf("action", "extras", "confirm"), SceneType.CONFIRM, "Launch an installed app or run typed view/share/send intent"),
         RegisteredTool("screen_inspect", ToolPermissionTier.TIER_A_AUTO, emptyList(), listOf("format"), SceneType.TERMINAL, "Read current non-sensitive screen UI tree via Accessibility"),
         RegisteredTool("screen_interact", ToolPermissionTier.TIER_B_CONFIRM, listOf("action"), listOf("target", "text", "direction", "confirm"), SceneType.CONFIRM, "Voice-assistive screen action (tap, type, scroll, back, home)"),
-        RegisteredTool("notifications_cli", ToolPermissionTier.TIER_A_AUTO, listOf("subcommand"), listOf("id", "confirm"), SceneType.TERMINAL, "List or open active notifications via NotificationListener")
+        RegisteredTool("notifications_cli", ToolPermissionTier.TIER_A_AUTO, listOf("subcommand"), listOf("id", "confirm"), SceneType.TERMINAL, "List or open active notifications via NotificationListener"),
+        // Everyday task tools (schema 2.1.0). Navigation, links and settings open a system app for you to finish.
+        RegisteredTool("navigate", ToolPermissionTier.TIER_B_CONFIRM, listOf("destination"), listOf("mode"), SceneType.CONFIRM, "Open turn-by-turn directions to a place (driving, walking, bicycling, transit)"),
+        RegisteredTool("compose_email", ToolPermissionTier.TIER_A_AUTO, listOf("to"), listOf("subject", "body"), SceneType.COMPOSE, "Open an email draft for your final tap; never sends by itself"),
+        RegisteredTool("open_url", ToolPermissionTier.TIER_B_CONFIRM, listOf("url"), emptyList(), SceneType.CONFIRM, "Open an http(s) link in the browser"),
+        RegisteredTool("open_settings", ToolPermissionTier.TIER_B_CONFIRM, listOf("page"), emptyList(), SceneType.CONFIRM, "Open an Android settings page (wifi, bluetooth, display, sound, battery, location, ...)"),
+        RegisteredTool("calculate", ToolPermissionTier.TIER_A_AUTO, listOf("expression"), emptyList(), SceneType.RESULT_CARD, "Evaluate arithmetic safely, e.g. 15% of 80 or sqrt(144)"),
+        RegisteredTool("convert_units", ToolPermissionTier.TIER_A_AUTO, listOf("value", "from", "to"), emptyList(), SceneType.RESULT_CARD, "Convert length, mass, volume, speed, data, time and temperature units")
     )
 
     private val byName: Map<String, RegisteredTool> = registeredTools.associateBy { it.name }
@@ -179,7 +186,9 @@ object SarahToolRegistry {
                       "\"search_files\"" | "\"analyze_image\"" | "\"run_command\"" |
                       "\"show_scene\"" | "\"set_local_only\"" |
                       "\"apps_discover\"" | "\"apps_control\"" | "\"screen_inspect\"" |
-                      "\"screen_interact\"" | "\"notifications_cli\""
+                      "\"screen_interact\"" | "\"notifications_cli\"" |
+                      "\"navigate\"" | "\"compose_email\"" | "\"open_url\"" |
+                      "\"open_settings\"" | "\"calculate\"" | "\"convert_units\""
         object ::= "{" ws (pair ("," ws pair)*)? ws "}"
         pair ::= string ws ":" ws value
         value ::= string | number | "true" | "false"
