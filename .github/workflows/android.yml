@@ -113,6 +113,59 @@ jobs:
             -dname "CN=Sarah CI throwaway,O=CI,C=US"
           gradle :app:assembleRelease 2>&1 | tee gradle-release.log
 
+      - name: Android Lint (report only)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:lintDebug -Dlint.baselines.continue=true 2>&1 | tee gradle-lint.log
+
+      - name: Summarise lint findings
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, os, collections
+          import xml.etree.ElementTree as ET
+
+          def esc(t):
+              return t.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+
+          files = glob.glob("app/build/reports/lint-results*.xml")
+          if not files:
+              print("::warning title=Lint::no lint-results xml was produced")
+              raise SystemExit(0)
+          issues = ET.parse(files[0]).getroot().findall("issue")
+          by_sev = collections.Counter(i.get("severity") for i in issues)
+          by_id = collections.defaultdict(list)
+          for i in issues:
+              loc = i.find("location")
+              where = ""
+              if loc is not None:
+                  where = (loc.get("file") or "").split("/app/", 1)[-1] + ":" + (loc.get("line") or "?")
+              by_id[(i.get("severity"), i.get("id"))].append((where, (i.get("message") or "")[:160]))
+
+          order = {"Fatal": 0, "Error": 1, "Warning": 2, "Informational": 3}
+          rows = sorted(by_id.items(), key=lambda kv: (order.get(kv[0][0], 9), -len(kv[1]), kv[0][1]))
+          head = ", ".join(f"{k}: {v}" for k, v in sorted(by_sev.items(), key=lambda kv: order.get(kv[0], 9)))
+          lines = [f"Lint: {len(issues)} issues ({head})"]
+          for (sev, iid), occ in rows[:40]:
+              lines.append(f"{sev[:1]} {iid} x{len(occ)}  e.g. {occ[0][0]} - {occ[0][1]}")
+          print(f"::notice title=Lint summary::{esc(chr(10).join(lines))}")
+
+          shown = 0
+          for (sev, iid), occ in rows:
+              if sev in ("Fatal", "Error"):
+                  for where, msg in occ[:3]:
+                      if shown < 10:
+                          shown += 1
+                          print(f"::error title=Lint {iid}::{esc(where + ' - ' + msg)}")
+          out = os.environ.get("GITHUB_STEP_SUMMARY")
+          if out:
+              with open(out, "a") as fh:
+                  fh.write("## Lint\n" + "\n".join("- " + l for l in lines) + "\n")
+          PY
+
       - name: Surface failures as annotations
         if: failure()
         shell: bash
