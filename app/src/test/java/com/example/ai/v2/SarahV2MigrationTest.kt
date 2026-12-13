@@ -143,8 +143,8 @@ class SarahV2MigrationTest {
     }
 
     @Test
-    fun sarahToolRegistry_validates33Tools_blocksTierC_andNeutralizesUntrustedInjection() {
-        assertEquals(33, SarahToolRegistry.registeredTools.size)
+    fun sarahToolRegistry_validates34Tools_blocksTierC_andNeutralizesUntrustedInjection() {
+        assertEquals(34, SarahToolRegistry.registeredTools.size)
 
         val validAlarm = SarahToolRegistry.validateJsonCall(
             """{"tool":"set_alarm","args":{"time":"06:30","label":"Gym"}}"""

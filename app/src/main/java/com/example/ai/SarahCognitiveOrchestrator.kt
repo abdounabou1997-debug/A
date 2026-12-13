@@ -218,6 +218,12 @@ class SarahCognitiveOrchestrator(
         "notifications_cli"
     )
 
+    /** Tools whose own result sentence is the answer (calculator, converter, builds, shell, system hand-offs). */
+    private val resultReplyToolNames = setOf(
+        "navigate", "compose_email", "open_url", "open_settings", "calculate", "convert_units",
+        "create_event", "github_build", "github_runs", "shell_exec"
+    )
+
     private val _toolAndroidIntents = MutableSharedFlow<com.example.ai.v2.ToolExecutionOutcome>(extraBufferCapacity = 8)
     val toolAndroidIntents = _toolAndroidIntents.asSharedFlow()
 
@@ -542,8 +548,11 @@ class SarahCognitiveOrchestrator(
             var toolReplyOverride: String? = null
             if (v2Decision.toolCall != null && v2Decision.pendingConfirmation == null) {
                 val execOut = executeApprovedV2Tool(userId, v2Decision.toolCall)
-                if (v2Decision.toolCall.tool.name in appsCliToolNames) {
+                val executedToolName = v2Decision.toolCall.tool.name
+                if (executedToolName in appsCliToolNames) {
                     toolReplyOverride = stripUntrustedDelimitersForDisplay(execOut)
+                } else if (executedToolName in resultReplyToolNames) {
+                    toolReplyOverride = execOut
                 }
             }
             val rawReply = toolReplyOverride ?: v2Decision.immediateReply
@@ -1233,6 +1242,25 @@ class SarahCognitiveOrchestrator(
             return ciText
         }
 
+        if (call.tool.name == "shell_exec") {
+            val settings = prefs.settingsFlow.first()
+            val command = call.args["command"].orEmpty()
+            val started = System.currentTimeMillis()
+            val (shellText, shellExit) = runRealShell(command, settings.localOnlyMode, agentInitiated = true)
+            recordAudit(
+                userId, "SHELL_EXEC", "SHELL", command.take(120),
+                if (shellExit == 0) "SUCCESS" else "ERROR", System.currentTimeMillis() - started
+            )
+            v2ActionLog.record(
+                lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,
+                action = "shell_exec",
+                tier = call.tool.tier,
+                outcome = if (shellExit == 0) "EXECUTED" else "ERROR"
+            )
+            sceneDirector.clearConfirmation()
+            return shellText
+        }
+
         val sysOutcome = com.example.ai.v2.SarahToolExecutor.executeSystemTool(context, call)
         val resultSummary = when (call.tool.name) {
             "set_alarm" -> {
@@ -1336,6 +1364,30 @@ class SarahCognitiveOrchestrator(
         }.orEmpty()
         recordAudit(userId, "GITHUB_BUILD_STATUS", "GITHUB", "${repo.slug}: ${runs.size} runs", "SUCCESS", 40L)
         return com.example.integrations.GitHubBuilds.describeRuns(repo, runs, latestFinished, artifacts)
+    }
+
+    /**
+     * Runs one command with a real shell inside Sarah's private sandbox folder. Commands typed by the user
+     * use the lighter policy; commands chosen by Sarah (tool calls) also can't touch the app's private data.
+     */
+    private suspend fun runRealShell(command: String, localOnly: Boolean, agentInitiated: Boolean): Pair<String, Int> {
+        val shell = SandboxShell(context)
+        val roots = listOfNotNull(
+            context.filesDir.parentFile?.absolutePath,
+            context.filesDir.parentFile?.canonicalPath
+        ).distinct()
+        val verdict = ShellPolicy.evaluate(
+            command = command,
+            localOnly = localOnly,
+            agentInitiated = agentInitiated,
+            protectedRoots = roots,
+            allowedWithinProtected = shell.sandboxPath
+        )
+        if (verdict is ShellPolicy.Verdict.Denied) {
+            return "SHELL DENIED: ${verdict.reason}" to 126
+        }
+        val result = shell.run(command)
+        return result.render() to result.exitCode
     }
 
     private fun stripUntrustedDelimitersForDisplay(text: String): String {
@@ -1754,6 +1806,7 @@ class SarahCognitiveOrchestrator(
                 appendLine("  doctor [--json]                   Check permissions for Full Voice Mode")
                 appendLine("  shortcut list|run <trigger>|confirm|templates   Run chained voice macros")
                 appendLine("  headtrack status|start|stop|calibrate|reset     Control Head & Gaze cursor")
+                appendLine("  sh <command>         Run a real shell command in Sarah's private sandbox (20 s, no network tools)")
                 appendLine("  status               Show local neural & cloud sync telemetry")
                 appendLine("  health check         Execute multi-point Sarah-Neural diagnostic health check")
                 appendLine("  tensors [slice]      View internal state tensors (ReLU, Softmax, Hebbian, Room)")
@@ -2072,6 +2125,16 @@ class SarahCognitiveOrchestrator(
                         }
                         else -> "Usage: web fetch <url> | web search <query>" to 1
                     }
+                }
+            }
+
+            "sh", "bash" -> {
+                auditPipelineOverride = "SHELL"
+                auditActionOverride = "SHELL_EXEC"
+                if (argStr.isBlank()) {
+                    "Usage: sh <command>   (runs in Sarah's private sandbox folder, 20 s limit, no network tools)" to 2
+                } else {
+                    runRealShell(argStr, settings.localOnlyMode, agentInitiated = false)
                 }
             }
 

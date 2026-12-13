@@ -36,7 +36,7 @@ sealed interface ToolValidationResult {
  */
 object SarahToolRegistry {
 
-    const val SCHEMA_VERSION = "2.2.0"
+    const val SCHEMA_VERSION = "2.3.0"
 
     val registeredTools: List<RegisteredTool> = listOf(
         RegisteredTool("get_time", ToolPermissionTier.TIER_A_AUTO, emptyList(), emptyList(), SceneType.ORB, "Read current device clock"),
@@ -73,7 +73,9 @@ object SarahToolRegistry {
         RegisteredTool("convert_units", ToolPermissionTier.TIER_A_AUTO, listOf("value", "from", "to"), emptyList(), SceneType.RESULT_CARD, "Convert length, mass, volume, speed, data, time and temperature units"),
         // Linux build environment (schema 2.2.0): GitHub-hosted Ubuntu runners, nothing runs on the phone.
         RegisteredTool("github_build", ToolPermissionTier.TIER_B_CONFIRM, listOf("repo", "workflow"), listOf("ref"), SceneType.GITHUB, "Start a GitHub Actions build on a Linux runner (workflow_dispatch) for a repo you own"),
-        RegisteredTool("github_runs", ToolPermissionTier.TIER_A_AUTO, listOf("repo"), emptyList(), SceneType.GITHUB, "Show recent GitHub Actions builds and the artifacts of the latest finished one")
+        RegisteredTool("github_runs", ToolPermissionTier.TIER_A_AUTO, listOf("repo"), emptyList(), SceneType.GITHUB, "Show recent GitHub Actions builds and the artifacts of the latest finished one"),
+        // Real shell (schema 2.3.0): confirmed every time, private sandbox folder, no network tools.
+        RegisteredTool("shell_exec", ToolPermissionTier.TIER_B_CONFIRM, listOf("command"), emptyList(), SceneType.TERMINAL, "Run a shell command in Sarah's private sandbox folder (asks first; 20s limit; no network tools)")
     )
 
     private val byName: Map<String, RegisteredTool> = registeredTools.associateBy { it.name }
@@ -84,9 +86,7 @@ object SarahToolRegistry {
         "send_sms",
         "payment",
         "transfer_funds",
-        "install_app",
-        "arbitrary_shell",
-        "shell_exec"
+        "install_app"
     )
 
     val allowedTerminalCommands: Set<String> = setOf("uname", "ls", "pwd", "date", "df", "cat")
@@ -192,7 +192,7 @@ object SarahToolRegistry {
                       "\"screen_interact\"" | "\"notifications_cli\"" |
                       "\"navigate\"" | "\"compose_email\"" | "\"open_url\"" |
                       "\"open_settings\"" | "\"calculate\"" | "\"convert_units\"" |
-                      "\"github_build\"" | "\"github_runs\""
+                      "\"github_build\"" | "\"github_runs\"" | "\"shell_exec\""
         object ::= "{" ws (pair ("," ws pair)*)? ws "}"
         pair ::= string ws ":" ws value
         value ::= string | number | "true" | "false"
