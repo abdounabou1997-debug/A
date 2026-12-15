@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Build
 import android.provider.AlarmClock
@@ -234,6 +236,15 @@ object SarahToolExecutor {
                 }
             }
 
+            "flashlight" -> {
+                val on = TaskLinks.parseOnOff(call.args["enabled"])
+                if (on == null) {
+                    ToolExecutionOutcome(summary = "Say \"turn the flashlight on\" or \"turn it off\".")
+                } else {
+                    ToolExecutionOutcome(summary = setTorch(context, on))
+                }
+            }
+
             "calculate" -> {
                 val expression = call.args["expression"].orEmpty()
                 val result = SafeCalculator.evaluate(expression)
@@ -278,6 +289,22 @@ object SarahToolExecutor {
         if (meridiem == "pm" && hour in 1..11) hour += 12
         if (meridiem == "am" && hour == 12) hour = 0
         return hour to min
+    }
+
+    private fun setTorch(context: Context, on: Boolean): String {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return "This phone doesn't report a flashlight I can control."
+        return try {
+            val cameraId = manager.cameraIdList.firstOrNull { id ->
+                val chars = manager.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: return "This phone doesn't report a flashlight I can control."
+            manager.setTorchMode(cameraId, on)
+            if (on) "Flashlight on." else "Flashlight off."
+        } catch (e: Exception) {
+            "I couldn't switch the flashlight: ${e.message ?: "the camera is busy"}."
+        }
     }
 
     private fun formatHourMinute(hour24: Int, minute: Int): String =

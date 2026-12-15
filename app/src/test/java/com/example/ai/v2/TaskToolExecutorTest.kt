@@ -71,6 +71,16 @@ class TaskToolExecutorTest {
     }
 
     @Test
+    fun flashlight_reportsGracefullyWhenThePhoneHasNoTorch_andRejectsUnclearRequests() {
+        // Robolectric reports no cameras, so this exercises the "no torch" path without crashing.
+        val on = exec("""{"tool":"flashlight","args":{"enabled":"on"}}""")
+        assertNull(on.androidIntent)
+        assertTrue(on.summary, on.summary.contains("flashlight", ignoreCase = true))
+        val unclear = exec("""{"tool":"flashlight","args":{"enabled":"maybe"}}""")
+        assertTrue(unclear.summary.contains("turn the flashlight on"))
+    }
+
+    @Test
     fun calculate_andConvertUnits_answerInTheSummary() {
         assertEquals("15% of 80 = 12", exec("""{"tool":"calculate","args":{"expression":"15% of 80"}}""").summary)
         assertTrue(exec("""{"tool":"calculate","args":{"expression":"1/0"}}""").summary.contains("couldn't calculate"))

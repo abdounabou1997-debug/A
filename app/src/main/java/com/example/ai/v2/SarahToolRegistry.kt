@@ -36,7 +36,7 @@ sealed interface ToolValidationResult {
  */
 object SarahToolRegistry {
 
-    const val SCHEMA_VERSION = "2.3.0"
+    const val SCHEMA_VERSION = "2.4.0"
 
     val registeredTools: List<RegisteredTool> = listOf(
         RegisteredTool("get_time", ToolPermissionTier.TIER_A_AUTO, emptyList(), emptyList(), SceneType.ORB, "Read current device clock"),
@@ -75,7 +75,8 @@ object SarahToolRegistry {
         RegisteredTool("github_build", ToolPermissionTier.TIER_B_CONFIRM, listOf("repo", "workflow"), listOf("ref"), SceneType.GITHUB, "Start a GitHub Actions build on a Linux runner (workflow_dispatch) for a repo you own"),
         RegisteredTool("github_runs", ToolPermissionTier.TIER_A_AUTO, listOf("repo"), emptyList(), SceneType.GITHUB, "Show recent GitHub Actions builds and the artifacts of the latest finished one"),
         // Real shell (schema 2.3.0): confirmed every time, private sandbox folder, no network tools.
-        RegisteredTool("shell_exec", ToolPermissionTier.TIER_B_CONFIRM, listOf("command"), emptyList(), SceneType.TERMINAL, "Run a shell command in Sarah's private sandbox folder (asks first; 20s limit; no network tools)")
+        RegisteredTool("shell_exec", ToolPermissionTier.TIER_B_CONFIRM, listOf("command"), emptyList(), SceneType.TERMINAL, "Run a shell command in Sarah's private sandbox folder (asks first; 20s limit; no network tools)"),
+        RegisteredTool("flashlight", ToolPermissionTier.TIER_A_AUTO, listOf("enabled"), emptyList(), SceneType.ORB, "Turn the phone torch on or off (no permission needed)")
     )
 
     private val byName: Map<String, RegisteredTool> = registeredTools.associateBy { it.name }
@@ -192,7 +193,7 @@ object SarahToolRegistry {
                       "\"screen_interact\"" | "\"notifications_cli\"" |
                       "\"navigate\"" | "\"compose_email\"" | "\"open_url\"" |
                       "\"open_settings\"" | "\"calculate\"" | "\"convert_units\"" |
-                      "\"github_build\"" | "\"github_runs\"" | "\"shell_exec\""
+                      "\"github_build\"" | "\"github_runs\"" | "\"shell_exec\"" | "\"flashlight\""
         object ::= "{" ws (pair ("," ws pair)*)? ws "}"
         pair ::= string ws ":" ws value
         value ::= string | number | "true" | "false"

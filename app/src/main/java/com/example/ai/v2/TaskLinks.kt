@@ -82,6 +82,13 @@ object TaskLinks {
         "main" to "settings", "general" to "settings"
     )
 
+    /** "on"/"true"/"yes"/"1" -> true, "off"/"false"/"no"/"0" -> false, anything else -> null. */
+    fun parseOnOff(raw: String?): Boolean? = when (raw?.trim()?.lowercase(Locale.US)) {
+        "on", "true", "yes", "1", "enable", "enabled" -> true
+        "off", "false", "no", "0", "disable", "disabled" -> false
+        else -> null
+    }
+
     /** Android settings action string for a spoken page name, or null if unsupported. */
     fun settingsAction(page: String): String? {
         val key = page.trim().lowercase(Locale.US)

@@ -137,6 +137,14 @@ class TaskLinksTest {
     }
 
     @Test
+    fun onOffWords_areParsedStrictly() {
+        listOf("on", "ON", "true", "yes", "1", "enable").forEach { assertEquals("'$it'", true, TaskLinks.parseOnOff(it)) }
+        listOf("off", "Off", "false", "no", "0", "disabled").forEach { assertEquals("'$it'", false, TaskLinks.parseOnOff(it)) }
+        assertNull(TaskLinks.parseOnOff("maybe"))
+        assertNull(TaskLinks.parseOnOff(null))
+    }
+
+    @Test
     fun settingsPages_resolveWithAliases() {
         assertEquals("android.settings.WIFI_SETTINGS", TaskLinks.settingsAction("Wi-Fi"))
         assertEquals("android.settings.WIFI_SETTINGS", TaskLinks.settingsAction("internet"))
@@ -188,6 +196,13 @@ class ToolRegistryContractTest {
     }
 
     @Test
+    fun flashlight_isAutoTier_andRequiresTheEnabledArgument() {
+        assertEquals(ToolPermissionTier.TIER_A_AUTO, SarahToolRegistry.find("flashlight")!!.tier)
+        assertTrue(SarahToolRegistry.validateJsonCall("""{"tool":"flashlight","args":{"enabled":"on"}}""") is ToolValidationResult.Valid)
+        assertTrue(SarahToolRegistry.validateJsonCall("""{"tool":"flashlight","args":{}}""") is ToolValidationResult.Invalid)
+    }
+
+    @Test
     fun linuxBuildTools_dispatchNeedsConfirmation_statusIsReadOnly() {
         assertEquals(ToolPermissionTier.TIER_B_CONFIRM, SarahToolRegistry.find("github_build")!!.tier)
         assertEquals(ToolPermissionTier.TIER_A_AUTO, SarahToolRegistry.find("github_runs")!!.tier)
@@ -203,6 +218,6 @@ class ToolRegistryContractTest {
 
     @Test
     fun schemaVersionWasBumpedForTheNewTools() {
-        assertEquals("2.3.0", SarahToolRegistry.SCHEMA_VERSION)
+        assertEquals("2.4.0", SarahToolRegistry.SCHEMA_VERSION)
     }
 }

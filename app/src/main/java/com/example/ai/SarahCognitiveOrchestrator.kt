@@ -221,7 +221,7 @@ class SarahCognitiveOrchestrator(
     /** Tools whose own result sentence is the answer (calculator, converter, builds, shell, system hand-offs). */
     private val resultReplyToolNames = setOf(
         "navigate", "compose_email", "open_url", "open_settings", "calculate", "convert_units",
-        "create_event", "github_build", "github_runs", "shell_exec"
+        "create_event", "github_build", "github_runs", "shell_exec", "flashlight"
     )
 
     private val _toolAndroidIntents = MutableSharedFlow<com.example.ai.v2.ToolExecutionOutcome>(extraBufferCapacity = 8)
