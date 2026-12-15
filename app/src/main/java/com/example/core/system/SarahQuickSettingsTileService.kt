@@ -1,5 +1,6 @@
 package com.example.core.system
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
@@ -33,6 +34,7 @@ class SarahStageTileService : TileService() {
         }
     }
 
+    @SuppressLint("StartActivityAndCollapseDeprecated") // Intent overload is only used below API 34
     override fun onClick() {
         super.onClick()
         val intent = Intent(this, MainActivity::class.java).apply {

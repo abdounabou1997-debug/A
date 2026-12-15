@@ -8,6 +8,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -107,6 +108,8 @@ object GoogleSignInHelper {
             } else {
                 false
             }
+        } catch (_: NoCredentialException) {
+            false
         } catch (_: Exception) {
             false
         }
@@ -147,6 +150,9 @@ object GoogleSignInHelper {
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 onAuthCancelled()
+            } catch (e: NoCredentialException) {
+                Log.w(TAG, "No Google account available on this device", e)
+                onAuthError("No Google account found on this phone. Add one in Android Settings, or use email instead.")
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
                 onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
@@ -180,6 +186,8 @@ object GoogleSignInHelper {
             }
         } catch (e: GetCredentialCancellationException) {
             Result.failure(IllegalStateException("Account deletion cancelled during Google re-authentication.", e))
+        } catch (e: NoCredentialException) {
+            Result.failure(IllegalStateException("No Google account is available on this phone to confirm this action.", e))
         } catch (e: Exception) {
             Log.e(TAG, "Google re-authentication failed", e)
             Result.failure(e)

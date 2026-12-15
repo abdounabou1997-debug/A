@@ -132,7 +132,6 @@ class SarahControllerAccessibilityService : AccessibilityService() {
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 info.setMotionEventSources(
                     InputDevice.SOURCE_JOYSTICK or
-                        InputDevice.SOURCE_GAMEPAD or
                         InputDevice.SOURCE_TOUCHPAD or
                         InputDevice.SOURCE_MOUSE
                 )

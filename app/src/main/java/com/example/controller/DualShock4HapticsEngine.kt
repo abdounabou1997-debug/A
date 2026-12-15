@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.CombinedVibration
 import android.os.VibrationEffect
 import android.os.Vibrator
+import androidx.annotation.RequiresApi
 import android.os.VibratorManager
 
 enum class ControllerHapticEvent {
@@ -75,14 +76,10 @@ class DualShock4HapticsEngine(context: Context) {
         }
     }
 
-    private fun createEffect(timings: LongArray, amplitudes: IntArray): VibrationEffect {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            VibrationEffect.createWaveform(timings, amplitudes, -1)
-        } else {
-            @Suppress("DEPRECATION")
-            VibrationEffect.createOneShot(timings.sum().coerceAtLeast(12L), VibrationEffect.DEFAULT_AMPLITUDE)
-        }
-    }
+    /** Only called behind SDK_INT checks (API 26+); older phones use the legacy vibrate(timings) path. */
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun createEffect(timings: LongArray, amplitudes: IntArray): VibrationEffect =
+        VibrationEffect.createWaveform(timings, amplitudes, -1)
 
     companion object {
         internal fun patternFor(
