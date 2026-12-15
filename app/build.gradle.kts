@@ -66,6 +66,7 @@ android {
     compose = true
     buildConfig = true
   }
+  lint { checkTestSources = false }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false

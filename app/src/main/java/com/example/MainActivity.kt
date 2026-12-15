@@ -1,5 +1,6 @@
 package com.example
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -60,6 +61,7 @@ class MainActivity : ComponentActivity() {
         pendingLaunchRequest = parseLaunchIntent(intent)
     }
 
+    @SuppressLint("RestrictedApi") // super.dispatchKeyEvent is the standard Activity override
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val hub = DualShock4ControllerHub.activeInstance
         if (hub != null && hub.handleKeyEvent(event)) {
