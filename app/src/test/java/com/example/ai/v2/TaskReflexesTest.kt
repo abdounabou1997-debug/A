@@ -17,6 +17,16 @@ class TaskReflexesTest {
     private fun miss(text: String) = assertNull("expected '$text' NOT to match", TaskReflexes.match(text))
 
     @Test
+    fun flashlight() {
+        assertEquals("on", hit("turn on the flashlight").args["enabled"])
+        assertEquals("off", hit("Switch off my torch").args["enabled"])
+        assertEquals("on", hit("flashlight on").args["enabled"])
+        assertEquals("off", hit("please turn off the flash light").args["enabled"])
+        miss("turn on the lights")
+        miss("flashlight")
+    }
+
+    @Test
     fun navigate() {
         val r = hit("navigate to Casa Port station by bus")
         assertEquals("navigate", r.tool)

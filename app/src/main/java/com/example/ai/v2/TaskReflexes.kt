@@ -31,6 +31,9 @@ object TaskReflexes {
 
     private val OPT = RegexOption.IGNORE_CASE
 
+    private val FLASHLIGHT = Regex(
+        """^(?:(?:turn|switch)\s+(on|off)\s+(?:the\s+|my\s+)?(?:flash\s?light|torch|flash)|(?:flash\s?light|torch)\s+(on|off))$""", OPT
+    )
     private val NAVIGATE = Regex(
         """^(?:navigate|drive|walk|take me|give me directions|directions|route|how (?:do|can) i get)\s*(?:me\s+)?(?:to|from here to)\s+(.+?)(?:\s+(?:by|on|via)\s+(car|foot|bike|bicycle|bus|train|transit|walking|driving|cycling|public transport))?$""", OPT
     )
@@ -80,6 +83,16 @@ object TaskReflexes {
         var text = raw.trim().trimEnd('.', '!', '?').replace(Regex("""\s+"""), " ")
         text = text.replace(Regex("""^(?:hey |ok |okay )?(?:sarah[,:]?\s+)?(?:please\s+|can you\s+|could you\s+|would you\s+)*""", OPT), "").trim()
         if (text.isEmpty() || text.length > 400) return null
+
+        FLASHLIGHT.find(text)?.let { m ->
+            val state = m.groupValues[1].ifEmpty { m.groupValues[2] }.lowercase(Locale.US)
+            return TaskReflex(
+                tool = "flashlight",
+                args = mapOf("enabled" to state),
+                summary = "Flashlight $state",
+                ack = "Flashlight $state."
+            )
+        }
 
         NAVIGATE.find(text)?.let { m ->
             val destination = m.groupValues[1].trim().trimEnd(',')
