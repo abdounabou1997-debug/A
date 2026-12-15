@@ -677,6 +677,51 @@ class HybridCognitiveEngine(
             )
         }
 
+        // Everyday tasks (navigate, email draft, links, settings, calculator, units, calendar, CI builds)
+        TaskReflexes.match(clean)?.let { reflex ->
+            if (reflex.followUp != null) {
+                return LaneRouteDecision.ReflexHandled(
+                    lane = InferenceLane.LANE_0_REFLEX,
+                    immediateReply = reflex.followUp,
+                    trace = "Lane 0 • ${reflex.tool} needs more info"
+                )
+            }
+            val argsJson = JSONObject()
+            reflex.args.forEach { (k, v) -> argsJson.put(k, v) }
+            val valid = SarahToolRegistry.validateJsonCall(
+                JSONObject().put("tool", reflex.tool).put("args", argsJson).toString()
+            ) as? ToolValidationResult.Valid
+            if (valid != null) {
+                if (valid.call.tool.tier == ToolPermissionTier.TIER_B_CONFIRM) {
+                    val conf = PendingToolConfirmation(
+                        call = valid.call,
+                        humanSummary = reflex.summary,
+                        riskNote = "Tier B • ${reflex.risk.ifBlank { "Needs your approval" }}. Say 'yes' or tap Approve."
+                    )
+                    val styled = SassPersonaEngine.applyPersonaCadence(
+                        "I queued this: ${reflex.summary}.",
+                        clean,
+                        persona,
+                        isTierBConfirmation = true
+                    )
+                    actionLog.record(InferenceLane.LANE_0_REFLEX, reflex.tool, ToolPermissionTier.TIER_B_CONFIRM, "AWAITING_CONFIRM")
+                    return LaneRouteDecision.ReflexHandled(
+                        lane = InferenceLane.LANE_0_REFLEX,
+                        immediateReply = styled,
+                        trace = "Lane 0 • Tier B Confirm",
+                        pendingConfirmation = conf
+                    )
+                }
+                actionLog.record(InferenceLane.LANE_0_REFLEX, reflex.tool, valid.call.tool.tier, "OK")
+                return LaneRouteDecision.ReflexHandled(
+                    lane = InferenceLane.LANE_0_REFLEX,
+                    immediateReply = reflex.ack,
+                    trace = "Lane 0 • ${reflex.tool}",
+                    toolCall = valid.call
+                )
+            }
+        }
+
         // Determine Lane 1 vs Lane 2 with ThermalGovernor cap
         val explicitDeep = lower.contains("think harder") ||
             lower.contains("deep analysis") ||

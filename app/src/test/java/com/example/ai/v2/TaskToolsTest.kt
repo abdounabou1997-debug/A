@@ -178,6 +178,16 @@ class ToolRegistryContractTest {
     }
 
     @Test
+    fun shellExec_isUnblocked_butAlwaysNeedsConfirmation() {
+        assertEquals(ToolPermissionTier.TIER_B_CONFIRM, SarahToolRegistry.find("shell_exec")!!.tier)
+        assertTrue(SarahToolRegistry.validateJsonCall("""{"tool":"shell_exec","args":{"command":"ls -la"}}""") is ToolValidationResult.Valid)
+        // Genuinely dangerous capabilities stay blocked.
+        listOf("payment", "send_sms", "install_app", "accessibility_control").forEach {
+            assertTrue("$it should stay blocked", it in SarahToolRegistry.blockedToolNames)
+        }
+    }
+
+    @Test
     fun linuxBuildTools_dispatchNeedsConfirmation_statusIsReadOnly() {
         assertEquals(ToolPermissionTier.TIER_B_CONFIRM, SarahToolRegistry.find("github_build")!!.tier)
         assertEquals(ToolPermissionTier.TIER_A_AUTO, SarahToolRegistry.find("github_runs")!!.tier)
@@ -193,6 +203,6 @@ class ToolRegistryContractTest {
 
     @Test
     fun schemaVersionWasBumpedForTheNewTools() {
-        assertEquals("2.2.0", SarahToolRegistry.SCHEMA_VERSION)
+        assertEquals("2.3.0", SarahToolRegistry.SCHEMA_VERSION)
     }
 }
