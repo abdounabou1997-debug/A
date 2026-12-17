@@ -98,6 +98,56 @@ class SarahGeminiHybridBrain(
         )
     }
 
+    private val agentSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "thought" to Schema.string(description = "Short reasoning for this step"),
+                "tool" to Schema.string(description = "Name of the tool to call, or empty"),
+                "argsJson" to Schema.string(description = "JSON object of the tool arguments encoded as a string, or {}"),
+                "final" to Schema.string(description = "Final answer for the user, or empty")
+            ),
+            optionalProperties = listOf("thought", "tool", "argsJson", "final")
+        )
+    }
+
+    private val agentJsonModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_FAST,
+            generationConfig = generationConfig {
+                temperature = 0.2f
+                maxOutputTokens = 1024
+                responseMimeType = "application/json"
+                responseSchema = agentSchema
+            }
+        )
+    }
+
+    /**
+     * One planning step of Sarah's agent loop: returns the model's structured JSON decision
+     * (thought / tool / argsJson / final). Secrets are redacted and [NetworkGate] is honoured.
+     */
+    suspend fun completeAgentStep(systemPrompt: String, transcript: String): Result<String> {
+        if (!networkGate.checkAllowed(NetworkFeature.GEMINI)) {
+            return Result.failure(IllegalStateException("Blocked by 0B Local-Only privacy lock."))
+        }
+        return try {
+            val prompt = CloudRedactor.redactSecrets(systemPrompt) + "\n\n" + CloudRedactor.redactSecrets(transcript)
+            val response = withTimeout(45_000L) { agentJsonModel.generateContent(prompt) }
+            val text = response.text?.takeIf { it.isNotBlank() }
+                ?: return Result.failure(IllegalStateException("Gemini returned an empty planning reply."))
+            networkGate.recordBytesSent(NetworkFeature.GEMINI, (prompt.length + text.length).toLong())
+            Result.success(text)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Agent step timed out", e)
+            Result.failure(IllegalStateException("Cloud planning timed out after 45 seconds.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Agent step failed", e)
+            Result.failure(e)
+        }
+    }
+
     fun streamHybridTurn(
         query: String,
         expert: CognitiveExpert,
