@@ -689,6 +689,7 @@ class SarahViewModel(
     }
 
     fun approvePendingTool() {
+        if (orchestrator.resolveAgentApproval(true)) return
         val pending = sceneDirectorState.value.pendingConfirmation ?: return
         viewModelScope.launch {
             val out = orchestrator.executeApprovedV2Tool(currentUserId, pending.call)
@@ -706,6 +707,7 @@ class SarahViewModel(
     }
 
     fun dismissPendingTool() {
+        if (orchestrator.resolveAgentApproval(false)) return
         sceneDirector.clearConfirmation()
         orchestrator.v2ActionLog.record(
             lane = com.example.ai.v2.InferenceLane.LANE_0_REFLEX,

@@ -62,6 +62,7 @@ data class SarahSettingsState(
     val ds4OverlayEnabled: Boolean = false,
     val ds4LowBatteryThreshold: Int = 20,
     val sassLevel: Int = 2,
+    val agentAutonomy: String = "balanced",
     val persistedStageJson: String = "",
     val cloudConsentAccepted: Boolean = false,
     val cloudMemoryLevel: CloudMemoryLevel = CloudMemoryLevel.NONE,
@@ -98,6 +99,7 @@ class SarahPreferences(private val context: Context) {
         val DS4_OVERLAY_ENABLED = booleanPreferencesKey("ds4_overlay_enabled")
         val DS4_LOW_BATTERY_THRESHOLD = intPreferencesKey("ds4_low_battery_threshold")
         val SASS_LEVEL = intPreferencesKey("sass_level")
+        val AGENT_AUTONOMY = stringPreferencesKey("agent_autonomy")
         val PERSISTED_STAGE_JSON = stringPreferencesKey("persisted_stage_json")
         val CLOUD_CONSENT_ACCEPTED = booleanPreferencesKey("cloud_consent_accepted")
         val CLOUD_MEMORY_LEVEL = stringPreferencesKey("cloud_memory_level")
@@ -142,6 +144,7 @@ class SarahPreferences(private val context: Context) {
             ds4OverlayEnabled = prefs[Keys.DS4_OVERLAY_ENABLED] ?: false,
             ds4LowBatteryThreshold = (prefs[Keys.DS4_LOW_BATTERY_THRESHOLD] ?: 20).coerceIn(5, 50),
             sassLevel = (prefs[Keys.SASS_LEVEL] ?: 2).coerceIn(0, 3),
+            agentAutonomy = prefs[Keys.AGENT_AUTONOMY] ?: "balanced",
             persistedStageJson = prefs[Keys.PERSISTED_STAGE_JSON].orEmpty(),
             cloudConsentAccepted = prefs[Keys.CLOUD_CONSENT_ACCEPTED] ?: false,
             cloudMemoryLevel = cloudMemoryLevel,
@@ -216,6 +219,12 @@ class SarahPreferences(private val context: Context) {
     suspend fun setLocalOnlyMode(enabled: Boolean) {
         context.sarahDataStore.edit { prefs ->
             prefs[Keys.LOCAL_ONLY_MODE] = enabled
+        }
+    }
+
+    suspend fun setAgentAutonomy(level: String) {
+        context.sarahDataStore.edit { prefs ->
+            prefs[Keys.AGENT_AUTONOMY] = level
         }
     }
 

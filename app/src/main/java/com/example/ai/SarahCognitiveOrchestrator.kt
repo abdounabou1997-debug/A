@@ -224,6 +224,43 @@ class SarahCognitiveOrchestrator(
         "create_event", "github_build", "github_runs", "shell_exec", "flashlight"
     )
 
+    @Volatile
+    private var agentApproval: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+
+    @Volatile
+    private var agentApprovalCall: com.example.ai.v2.ValidatedToolCall? = null
+
+    /**
+     * Resolves an approval the agent loop is waiting on (Approve/Deny on the card, or "yes"/"no").
+     * Returns true if the agent was waiting, so callers must not also execute the tool themselves.
+     */
+    fun resolveAgentApproval(approved: Boolean): Boolean {
+        val waiting = agentApproval ?: return false
+        return waiting.complete(approved)
+    }
+
+    private fun buildAgentApprover() = com.example.ai.agent.AgentApprover { request ->
+        val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        agentApproval = decision
+        agentApprovalCall = request.call
+        sceneDirector.showConfirmation(
+            com.example.ai.v2.PendingToolConfirmation(
+                call = request.call,
+                humanSummary = request.summary,
+                riskNote = "Agent \u2022 ${request.risk}. Tap Approve, or say 'yes'."
+            )
+        )
+        try {
+            kotlinx.coroutines.withTimeout(180_000L) { decision.await() }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            false
+        } finally {
+            agentApproval = null
+            agentApprovalCall = null
+            sceneDirector.clearConfirmation()
+        }
+    }
+
     private val _toolAndroidIntents = MutableSharedFlow<com.example.ai.v2.ToolExecutionOutcome>(extraBufferCapacity = 8)
     val toolAndroidIntents = _toolAndroidIntents.asSharedFlow()
 
@@ -546,7 +583,11 @@ class SarahCognitiveOrchestrator(
                 }
             }
             var toolReplyOverride: String? = null
-            if (v2Decision.toolCall != null && v2Decision.pendingConfirmation == null) {
+            if (v2Decision.toolCall != null && v2Decision.pendingConfirmation == null &&
+                v2Decision.toolCall == agentApprovalCall && resolveAgentApproval(true)
+            ) {
+                toolReplyOverride = "Approved. Carrying on."
+            } else if (v2Decision.toolCall != null && v2Decision.pendingConfirmation == null) {
                 val execOut = executeApprovedV2Tool(userId, v2Decision.toolCall)
                 val executedToolName = v2Decision.toolCall.tool.name
                 if (executedToolName in appsCliToolNames) {
@@ -891,7 +932,79 @@ class SarahCognitiveOrchestrator(
         var usedCloudModel: String? = null
         var cloudFailureNote: String? = null
 
-        if (online && !settings.localOnlyMode && settings.cloudConsentAccepted) {
+        // Agent loop: plan, call tools, observe, repeat (cloud planner; Local-Only keeps the old behaviour).
+        val agentLevel = com.example.ai.agent.AutonomyLevel.parse(settings.agentAutonomy)
+            ?: com.example.ai.agent.AutonomyLevel.BALANCED
+        val agentExplicit = com.example.ai.agent.AgentTriggers.explicit(query)
+        if (online && !settings.localOnlyMode && settings.cloudConsentAccepted &&
+            agentLevel != com.example.ai.agent.AutonomyLevel.OFF && attachedBitmap == null &&
+            (agentExplicit || com.example.ai.agent.AgentTriggers.shouldEngage(query))
+        ) {
+            val agentGoal = com.example.ai.agent.AgentTriggers.stripPrefix(query).ifBlank { query }
+            emit(SarahStreamUpdate.Trace("Agent: planning (${agentLevel.label} autonomy)..."))
+            val agentStarted = System.currentTimeMillis()
+            var agentFinal: String? = null
+            var agentFailure: String? = null
+            var agentToolCount = 0
+            var agentTrail: List<String> = emptyList()
+            com.example.ai.agent.AgentLoop(
+                brain = com.example.ai.agent.GeminiAgentBrain(geminiHybridBrain),
+                runner = com.example.ai.agent.AgentToolRunner { call ->
+                    val toolText = executeApprovedV2Tool(userId, call)
+                    com.example.ai.agent.AgentToolOutcome(!com.example.ai.agent.AgentPolicy.looksFailed(toolText), toolText)
+                },
+                approver = buildAgentApprover(),
+                config = com.example.ai.agent.AgentConfig(
+                    autonomy = agentLevel,
+                    allowedTools = com.example.ai.agent.AgentPolicy.allowedToolNames(
+                        shareDeviceContentWithCloud = settings.cloudMemoryLevel != com.example.core.security.CloudMemoryLevel.NONE
+                    )
+                )
+            ).run(
+                goal = agentGoal,
+                context = recentHistory.takeLast(4).joinToString("\n") { (isUser, txt) ->
+                    "${if (isUser) "User" else "Sarah"}: ${txt.take(200)}"
+                }
+            ).collect { ev ->
+                when (ev) {
+                    is com.example.ai.agent.AgentEvent.Thinking -> emit(SarahStreamUpdate.Trace("Agent step ${ev.step}..."))
+                    is com.example.ai.agent.AgentEvent.AwaitingApproval ->
+                        emit(SarahStreamUpdate.Trace("Agent is asking your approval: ${ev.request.summary}"))
+                    is com.example.ai.agent.AgentEvent.ToolRequested -> emit(SarahStreamUpdate.Trace("Agent running ${ev.name}..."))
+                    is com.example.ai.agent.AgentEvent.ToolFinished ->
+                        emit(SarahStreamUpdate.Trace("Agent: ${ev.name} ${if (ev.ok) "done" else "failed"}"))
+                    is com.example.ai.agent.AgentEvent.Rejected -> emit(SarahStreamUpdate.Trace("Agent: ${ev.name} was rejected"))
+                    is com.example.ai.agent.AgentEvent.Declined -> emit(SarahStreamUpdate.Trace("Agent: you declined ${ev.name}"))
+                    is com.example.ai.agent.AgentEvent.Final -> {
+                        agentFinal = ev.text
+                        agentToolCount = ev.toolsUsed
+                        agentTrail = ev.trail
+                    }
+                    is com.example.ai.agent.AgentEvent.Failed -> {
+                        agentFailure = ev.reason
+                        agentToolCount = ev.toolsUsed
+                        agentTrail = ev.trail
+                    }
+                }
+            }
+            recordAudit(
+                userId, "AGENT_RUN", "AGENT",
+                "goal=${agentGoal.take(80)} | tools=$agentToolCount | ${agentTrail.joinToString(", ")}".take(300),
+                if (agentFinal != null) "SUCCESS" else "ERROR",
+                System.currentTimeMillis() - agentStarted
+            )
+            // A run that used no tools is just chat: let the normal persona-and-memory turn answer instead.
+            if (agentToolCount > 0 || agentExplicit) {
+                geminiReply = agentFinal ?: buildString {
+                    append("I couldn't finish that")
+                    if (agentTrail.isNotEmpty()) append(" (so far: ${agentTrail.joinToString(", ")})")
+                    append(": ${agentFailure ?: "something went wrong"}")
+                }
+                usedCloudModel = "agent"
+            }
+        }
+
+        if (geminiReply.isNullOrBlank() && online && !settings.localOnlyMode && settings.cloudConsentAccepted) {
             emit(SarahStreamUpdate.Trace("Streaming grounded reasoning via Firebase AI (${activeLane.badge})..."))
             geminiHybridBrain.streamHybridTurn(
                 query = query,
@@ -1806,6 +1919,7 @@ class SarahCognitiveOrchestrator(
                 appendLine("  doctor [--json]                   Check permissions for Full Voice Mode")
                 appendLine("  shortcut list|run <trigger>|confirm|templates   Run chained voice macros")
                 appendLine("  headtrack status|start|stop|calibrate|reset     Control Head & Gaze cursor")
+                appendLine("  agent [level]        Show or set agent autonomy (off, cautious, balanced, hands-on)")
                 appendLine("  sh <command>         Run a real shell command in Sarah's private sandbox (20 s, no network tools)")
                 appendLine("  status               Show local neural & cloud sync telemetry")
                 appendLine("  health check         Execute multi-point Sarah-Neural diagnostic health check")
@@ -2124,6 +2238,25 @@ class SarahCognitiveOrchestrator(
                             )
                         }
                         else -> "Usage: web fetch <url> | web search <query>" to 1
+                    }
+                }
+            }
+
+            "agent" -> {
+                val arg = parts.getOrNull(1)
+                val level = com.example.ai.agent.AutonomyLevel.parse(arg)
+                val current = com.example.ai.agent.AutonomyLevel.parse(settings.agentAutonomy)
+                    ?: com.example.ai.agent.AutonomyLevel.BALANCED
+                when {
+                    arg == null -> buildString {
+                        appendLine("Agent autonomy: ${current.label} - ${current.blurb}")
+                        appendLine("Change it with: agent off | cautious | balanced | hands-on")
+                        append("Ask for a multi-step job in chat, or start a message with 'agent:' to force it.")
+                    } to 0
+                    level == null -> "Usage: agent [off|cautious|balanced|hands-on]" to 2
+                    else -> {
+                        prefs.setAgentAutonomy(level.label)
+                        "Agent autonomy set to ${level.label}. ${level.blurb}" to 0
                     }
                 }
             }
